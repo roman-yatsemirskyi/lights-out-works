@@ -100,6 +100,16 @@ def listing(state: State, deployment_ids: list[str], limit: int,
     return page, False
 
 
+def weight(criticality: int, advisory: Advisory, exposure: Exposure, day: int) -> int:
+    """The weight of an open exposure on ``day``, with the criticality the deployment has then."""
+    result = criticality * advisory.severity
+    if advisory.exploited_day is not None and advisory.exploited_day <= day:
+        result *= EXPLOITED_FACTOR
+    if day > exposure.fix_by:
+        result *= OVERDUE_FACTOR
+    return result
+
+
 def summary(state: State) -> dict:
     """The fleet as of the highest accepted day."""
     day = state.highest_day
@@ -108,15 +118,9 @@ def summary(state: State) -> dict:
         criticality = state.deployments[deployment_id].criticality
         for advisory_id, exposure in exposures.items():
             advisory = state.advisories[advisory_id]
-            weight = criticality * advisory.severity
             open_count += 1
-            if _exploited(advisory):
-                exploited_open += 1
-            if advisory.exploited_day is not None and advisory.exploited_day <= day:
-                weight *= EXPLOITED_FACTOR
-            if day > exposure.fix_by:
-                overdue += 1
-                weight *= OVERDUE_FACTOR
-            risk += weight
+            exploited_open += _exploited(advisory)
+            overdue += day > exposure.fix_by
+            risk += weight(criticality, advisory, exposure, day)
     return {"day": day, "open_exposures": open_count, "overdue": overdue,
             "exploited_open": exploited_open, "risk": risk}

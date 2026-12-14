@@ -1,6 +1,7 @@
 """The service's state: plain data, no I/O, no clock."""
 from __future__ import annotations
 
+from bisect import insort
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -99,6 +100,8 @@ class State:
         self.caller_token: dict[str, str] = {}     # caller id -> its current token
         self.tokens_ever: set[str] = set()         # every token any caller holds or has held
         self.releases: dict[tuple[str, str], int] = {}   # (package, version) -> release day
+        self.versions_by_package: dict[str, list[Version]] = {}   # released versions, oldest first
+        self.plans: dict[int, dict] = {}           # day -> the plan made for it
         self.advisories: dict[str, Advisory] = {}
         self.advisories_by_package: dict[str, list[Advisory]] = {}
         self.deployments_by_package: dict[str, set[str]] = {}   # package -> deployments running it
@@ -135,6 +138,15 @@ class State:
         """Record an accepted day (the highest accepted day only ever rises)."""
         if day > self.highest_day:
             self.highest_day = day
+
+    def add_release(self, package: str, version: Version, day: int) -> bool:
+        """Record a release; False (nothing recorded) when that package and version exist."""
+        text = version_text(version)
+        if (package, text) in self.releases:
+            return False
+        self.releases[(package, text)] = day
+        insort(self.versions_by_package.setdefault(package, []), version)
+        return True
 
     def add_advisory(self, advisory: Advisory) -> None:
         """Record a new advisory and index it by package."""

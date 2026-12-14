@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Optional
 from urllib.parse import unquote
 
-from . import exposures, schema
+from . import exposures, planner, schema
 from .errors import ApiError, conflict, forbidden, not_found, unauthenticated
 from .state import (Advisory, Deployment, FEED, OPS, SCANNER, State, StoredResponse, TEAM_PREFIX,
                     team_caller)
@@ -186,6 +186,8 @@ class Service:
                      self._resolve_deployment, self._scan, validate=schema.scan_body, keyed=True),
             Endpoint("POST", ("deployments", None, "changes"), frozenset({OPS}),
                      self._resolve_deployment, self._change, validate=schema.change_body, keyed=True),
+            Endpoint("POST", ("plans",), frozenset({OPS}), none, self._plan,
+                     validate=schema.plan_body, keyed=True),
             Endpoint("GET", ("exposures",), frozenset({TEAM, OPS}), none, self._list_exposures,
                      validate_query=schema.exposure_query),
             Endpoint("GET", ("summary",), frozenset({OPS}), none, self._summary),
@@ -212,10 +214,8 @@ class Service:
         return Response(200, {"token": {"role": cmd.role, "day": cmd.day}})
 
     def _release(self, _caller: str, _entity: Any, cmd: schema.ReleaseCmd) -> Response:
-        released = self.state.releases
-        if (cmd.package, cmd.version) in released:
+        if not self.state.add_release(cmd.package, cmd.version_key, cmd.day):
             raise conflict("already_released", "that package and version are already released")
-        released[(cmd.package, cmd.version)] = cmd.day
         return Response(201, {"release": {"package": cmd.package, "version": cmd.version, "day": cmd.day}})
 
     def _publish_advisory(self, _caller: str, _entity: Any, cmd: schema.AdvisoryCmd) -> Response:
@@ -258,6 +258,14 @@ class Service:
         if cmd.windows is not None:
             deployment.windows = list(cmd.windows)
         return Response(200, {"deployment": deployment.record()})
+
+    def _plan(self, _caller: str, _entity: Any, cmd: schema.PlanCmd) -> Response:
+        if cmd.day in self.state.plans:
+            raise conflict("already_planned", "a plan for that day exists")
+        plan = {"day": cmd.day, "slots": cmd.slots,
+                "upgrades": planner.starting_policy(self.state, cmd.day, cmd.slots)}
+        self.state.plans[cmd.day] = plan
+        return Response(201, {"plan": plan})
 
     def _list_exposures(self, caller: str, _entity: Any, query: schema.ExposureQuery) -> Response:
         state = self.state

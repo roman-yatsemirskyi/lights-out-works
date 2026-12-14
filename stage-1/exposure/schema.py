@@ -73,6 +73,12 @@ class ExposureQuery:
 
 
 @dataclass(frozen=True)
+class PlanCmd:
+    day: int
+    slots: int
+
+
+@dataclass(frozen=True)
 class TokenCmd:
     """Give a new token to a team (``team_id``) or to the feed / scanner (``role``)."""
     team_id: Optional[str]
@@ -239,6 +245,18 @@ def advisory_body(body: Any) -> AdvisoryCmd:
 def exploited_body(body: Any) -> ExploitedCmd:
     """Validate the body of POST /advisories/{id}/exploited."""
     return ExploitedCmd(_day(_object(body, {"day"})["day"]))
+
+
+MAX_SLOTS = 1000
+
+
+def plan_body(body: Any) -> PlanCmd:
+    """Validate the body of POST /plans: a day and slots, an integer from 0 to 1,000."""
+    obj = _object(body, {"day", "slots"})
+    slots = obj["slots"]
+    if not is_int(slots) or not 0 <= slots <= MAX_SLOTS:
+        raise validation_failed("slots must be an integer from 0 to 1000")
+    return PlanCmd(_day(obj["day"]), slots)
 
 
 def scan_body(body: Any) -> ScanCmd:
