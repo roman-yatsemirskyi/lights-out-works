@@ -28,6 +28,19 @@ _LENGTH_RE = re.compile(r"[0-9]{1,18}")
 _CHUNK_SIZE_RE = re.compile(r"([0-9A-Fa-f]{1,16})[ \t]*(?:;.*)?", re.DOTALL)
 
 
+_ABSOLUTE_FORM_RE = re.compile(r"https?://[^/?#]*([^?#]*(?:[?#].*)?)", re.IGNORECASE | re.DOTALL)
+
+
+def _header_text(value: str) -> str:
+    """A header value as text: the standard parser reads header bytes as Latin-1, so the
+    bytes are decoded again as UTF-8 (the encoding of the JSON tokens and keys); a value
+    that is not valid UTF-8 stays as Latin-1."""
+    try:
+        return value.encode("latin-1").decode("utf-8")
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return value
+
+
 class _FramingError(Exception):
     """The request cannot be framed; answer 422 and close the connection."""
 
@@ -155,6 +168,22 @@ class Handler(BaseHTTPRequestHandler):
         """Requests are not logged: tokens travel in headers and bodies."""
 
     # ---------------------------------------------------------------- serving ----
+    def _target_path(self) -> str:
+        """The path of the request target, without query or fragment.
+
+        The standard handler collapses leading slashes in ``self.path``, so the raw
+        request line is used.  An absolute-form target (``http://host/path``) is reduced
+        to its path; any other target that does not start with ``/`` has no route.
+        """
+        words = self.requestline.split()
+        target = words[1] if len(words) >= 2 else ""
+        absolute = _ABSOLUTE_FORM_RE.fullmatch(target)
+        if absolute is not None:
+            target = absolute.group(1)
+            if not target.startswith("/"):
+                target = "/" + target
+        return re.split(r"[?#]", target, maxsplit=1)[0]
+
     def _serve(self) -> None:
         try:
             body = self._read_body()
@@ -164,11 +193,10 @@ class Handler(BaseHTTPRequestHandler):
         except _Truncated:
             self.close_connection = True
             return
-        target = self.path.partition("?")[0]
         request = Request(
-            self.command, target,
-            tuple(self.headers.get_all("Authorization") or ()),
-            tuple(self.headers.get_all("Idempotency-Key") or ()),
+            self.command, self._target_path(),
+            tuple(_header_text(v) for v in self.headers.get_all("Authorization") or ()),
+            tuple(_header_text(v) for v in self.headers.get_all("Idempotency-Key") or ()),
             body,
         )
         server: "ExposureServer" = self.server  # type: ignore[assignment]
