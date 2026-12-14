@@ -276,9 +276,21 @@ def change_body(body: Any) -> ChangeCmd:
     return ChangeCmd(day, criticality, windows)
 
 
-_DIGITS_RE = re.compile(r"[0-9]{1,18}")
+_DIGITS_RE = re.compile(r"[0-9]+")
 DEFAULT_LIMIT = 100
 MAX_LIMIT = 500
+
+
+def _limit(text: str) -> int:
+    """The page size: ASCII digits (leading zeros allowed) read as an integer from 1 to 500.
+
+    Leading zeros are stripped first, so a value is measured by its significant digits
+    and a very long digit string is never converted.
+    """
+    significant = text.lstrip("0") if _DIGITS_RE.fullmatch(text) else ""
+    if not significant or len(significant) > len(str(MAX_LIMIT)) or int(significant) > MAX_LIMIT:
+        raise validation_failed("limit must be an integer from 1 to 500")
+    return int(significant)
 
 
 def exposure_query(raw: str) -> ExposureQuery:
@@ -300,9 +312,7 @@ def exposure_query(raw: str) -> ExposureQuery:
         values[name] = unquote(value, errors="replace")
     limit = DEFAULT_LIMIT
     if "limit" in values:
-        if _DIGITS_RE.fullmatch(values["limit"]) is None or not 1 <= int(values["limit"]) <= MAX_LIMIT:
-            raise validation_failed("limit must be an integer from 1 to 500")
-        limit = int(values["limit"])
+        limit = _limit(values["limit"])
     after = None
     if "after" in values:
         pieces = values["after"].split("/")
