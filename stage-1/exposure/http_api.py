@@ -168,8 +168,8 @@ class Handler(BaseHTTPRequestHandler):
         """Requests are not logged: tokens travel in headers and bodies."""
 
     # ---------------------------------------------------------------- serving ----
-    def _target_path(self) -> str:
-        """The path of the request target, without query or fragment.
+    def _target(self) -> tuple[str, str]:
+        """The path and the raw query string of the request target (no fragment).
 
         The standard handler collapses leading slashes in ``self.path``, so the raw
         request line is used.  An absolute-form target (``http://host/path``) is reduced
@@ -182,7 +182,8 @@ class Handler(BaseHTTPRequestHandler):
             target = absolute.group(1)
             if not target.startswith("/"):
                 target = "/" + target
-        return re.split(r"[?#]", target, maxsplit=1)[0]
+        path, _, rest = target.partition("?")
+        return path.partition("#")[0], rest.partition("#")[0]
 
     def _serve(self) -> None:
         try:
@@ -193,11 +194,12 @@ class Handler(BaseHTTPRequestHandler):
         except _Truncated:
             self.close_connection = True
             return
+        path, query = self._target()
         request = Request(
-            self.command, self._target_path(),
+            self.command, path,
             tuple(_header_text(v) for v in self.headers.get_all("Authorization") or ()),
             tuple(_header_text(v) for v in self.headers.get_all("Idempotency-Key") or ()),
-            body,
+            body, query,
         )
         server: "ExposureServer" = self.server  # type: ignore[assignment]
         try:

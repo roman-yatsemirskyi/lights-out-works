@@ -6,8 +6,10 @@ as is a missing member, a wrong type or a value out of range.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from typing import Any, NoReturn, Optional
+from urllib.parse import unquote
 
 from .errors import validation_failed
 from .grammar import (is_criticality, is_day, is_id, is_int, is_package_name,
@@ -30,6 +32,8 @@ class ReleaseCmd:
 class RangeCmd:
     introduced: Optional[str]
     fixed: Optional[str]
+    introduced_key: Optional[Version]
+    fixed_key: Optional[Version]
 
 
 @dataclass(frozen=True)
@@ -45,6 +49,27 @@ class AdvisoryCmd:
 @dataclass(frozen=True)
 class ExploitedCmd:
     day: int
+
+
+@dataclass(frozen=True)
+class ScanCmd:
+    """A scan: the day and every (package, version text, version) the deployment runs."""
+    day: int
+    packages: tuple[tuple[str, str, Version], ...]
+
+
+@dataclass(frozen=True)
+class ChangeCmd:
+    day: int
+    criticality: Optional[int]
+    windows: Optional[tuple[int, ...]]
+
+
+@dataclass(frozen=True)
+class ExposureQuery:
+    limit: int
+    after: Optional[tuple[str, str]]
+    deployment_id: Optional[str]
 
 
 @dataclass(frozen=True)
@@ -190,7 +215,8 @@ def _range(value: Any) -> RangeCmd:
     introduced, fixed = ends
     if introduced is not None and fixed is not None and not introduced[1] < fixed[1]:
         raise validation_failed("introduced must be older than fixed")
-    return RangeCmd(introduced[0] if introduced else None, fixed[0] if fixed else None)
+    return RangeCmd(introduced[0] if introduced else None, fixed[0] if fixed else None,
+                    introduced[1] if introduced else None, fixed[1] if fixed else None)
 
 
 def advisory_body(body: Any) -> AdvisoryCmd:
@@ -213,6 +239,80 @@ def advisory_body(body: Any) -> AdvisoryCmd:
 def exploited_body(body: Any) -> ExploitedCmd:
     """Validate the body of POST /advisories/{id}/exploited."""
     return ExploitedCmd(_day(_object(body, {"day"})["day"]))
+
+
+def scan_body(body: Any) -> ScanCmd:
+    """Validate the body of POST /deployments/{id}/scans: a package may be listed once."""
+    obj = _object(body, {"day", "packages"})
+    day = _day(obj["day"])
+    if not isinstance(obj["packages"], list):
+        raise validation_failed("packages must be a list")
+    seen: dict[str, tuple[str, str, Version]] = {}
+    for entry in obj["packages"]:
+        item = _object(entry, {"package", "version"})
+        package = _package(item["package"])
+        version, key = _version(item["version"])
+        if package in seen:
+            raise validation_failed("a package may be listed once")
+        seen[package] = (package, version, key)
+    return ScanCmd(day, tuple(seen.values()))
+
+
+def change_body(body: Any) -> ChangeCmd:
+    """Validate the body of POST /deployments/{id}/changes: a day and criticality and/or windows."""
+    obj = _object(body, {"day"}, frozenset({"criticality", "windows"}))
+    day = _day(obj["day"])
+    if "criticality" not in obj and "windows" not in obj:
+        raise validation_failed("a change names criticality, windows or both")
+    criticality = windows = None
+    if "criticality" in obj:
+        if not is_criticality(obj["criticality"]):
+            raise validation_failed("criticality must be an integer from 1 to 5")
+        criticality = obj["criticality"]
+    if "windows" in obj:
+        if not is_windows(obj["windows"]):
+            raise validation_failed("windows must be a non-empty list of distinct integers from 0 to 6")
+        windows = tuple(obj["windows"])
+    return ChangeCmd(day, criticality, windows)
+
+
+_DIGITS_RE = re.compile(r"[0-9]{1,18}")
+DEFAULT_LIMIT = 100
+MAX_LIMIT = 500
+
+
+def exposure_query(raw: str) -> ExposureQuery:
+    """Validate the query of GET /exposures.
+
+    Values are percent-decoded once.  A parameter named twice is refused; a parameter the
+    specification does not name is ignored.
+    """
+    values: dict[str, str] = {}
+    for part in raw.split("&"):
+        if not part:
+            continue
+        name, _, value = part.partition("=")
+        name = unquote(name, errors="replace")
+        if name not in ("limit", "after", "deployment_id"):
+            continue
+        if name in values:
+            raise validation_failed("a query parameter may be given once")
+        values[name] = unquote(value, errors="replace")
+    limit = DEFAULT_LIMIT
+    if "limit" in values:
+        if _DIGITS_RE.fullmatch(values["limit"]) is None or not 1 <= int(values["limit"]) <= MAX_LIMIT:
+            raise validation_failed("limit must be an integer from 1 to 500")
+        limit = int(values["limit"])
+    after = None
+    if "after" in values:
+        pieces = values["after"].split("/")
+        if len(pieces) != 2 or not all(is_id(p) for p in pieces):
+            raise validation_failed("after must be <deployment_id>/<advisory_id>")
+        after = (pieces[0], pieces[1])
+    deployment_id = values.get("deployment_id")
+    if deployment_id is not None and not is_id(deployment_id):
+        raise validation_failed("deployment_id must be a deployment id")
+    return ExposureQuery(limit, after, deployment_id)
 
 
 def token_body(body: Any) -> TokenCmd:

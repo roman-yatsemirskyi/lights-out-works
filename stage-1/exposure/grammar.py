@@ -43,6 +43,16 @@ def parse_version(text: Any) -> Optional[Version]:
     return int(major), int(minor), int(patch)
 
 
+def version_text(version: Version) -> str:
+    """The text of a version (components have no leading zeros, so this is the original text)."""
+    return "%d.%d.%d" % version
+
+
+def in_range(version: Version, introduced: Optional[Version], fixed: Optional[Version]) -> bool:
+    """True when ``version`` is at least ``introduced`` (if given) and older than ``fixed`` (if given)."""
+    return (introduced is None or version >= introduced) and (fixed is None or version < fixed)
+
+
 def is_package_name(value: Any) -> bool:
     """True when ``value`` is a package name."""
     return isinstance(value, str) and _PACKAGE_RE.fullmatch(value) is not None

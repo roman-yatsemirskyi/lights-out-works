@@ -14,9 +14,9 @@ from dataclasses import dataclass
 from typing import Any, Callable, Optional
 from urllib.parse import unquote
 
-from . import schema
+from . import exposures, schema
 from .errors import ApiError, conflict, forbidden, not_found, unauthenticated
-from .state import (Advisory, Deployment, FEED, OPS, State, StoredResponse, TEAM_PREFIX,
+from .state import (Advisory, Deployment, FEED, OPS, SCANNER, State, StoredResponse, TEAM_PREFIX,
                     team_caller)
 
 TEAM = "team"
@@ -31,6 +31,7 @@ class Request:
     authorization: tuple[str, ...]         # every Authorization header value
     idempotency_key: tuple[str, ...]       # every Idempotency-Key header value
     body: bytes
+    query: str = ""                        # the raw query string, without the "?"
 
 
 @dataclass(frozen=True)
@@ -46,8 +47,9 @@ class Endpoint:
     pattern: tuple[Optional[str], ...]     # literal segments; None stands for one id
     callers: Optional[frozenset[str]]      # allowed caller kinds; None: no token needed
     resolve: Callable[[str, tuple[str, ...]], Any]
-    validate: Optional[Callable[[Any], Any]]
     apply: Callable[[str, Any, Any], Response]
+    validate: Optional[Callable[[Any], Any]] = None          # JSON body -> command
+    validate_query: Optional[Callable[[str], Any]] = None    # query string -> command
     keyed: bool = False
 
 
@@ -87,6 +89,8 @@ class Service:
         if endpoint.validate is not None:
             parsed = schema.parse_json(req.body)
             cmd = endpoint.validate(parsed)
+        elif endpoint.validate_query is not None:
+            cmd = endpoint.validate_query(req.query)
         if endpoint.keyed:
             key = schema.validate_idempotency_key(req.idempotency_key)
             request_id = "%s /%s" % (req.method, "/".join(segments))
@@ -163,20 +167,28 @@ class Service:
     def _build_routes(self) -> list[Endpoint]:
         none = self._no_path_ids
         return [
-            Endpoint("GET", ("health",), None, none, None, self._health),
-            Endpoint("POST", ("_test", "reset"), None, none, schema.reset_body, self._reset),
-            Endpoint("POST", ("tokens",), frozenset({OPS}), none, schema.token_body,
-                     self._give_token, keyed=True),
-            Endpoint("POST", ("releases",), frozenset({FEED}), none, schema.release_body,
-                     self._release, keyed=True),
-            Endpoint("POST", ("advisories",), frozenset({FEED}), none, schema.advisory_body,
-                     self._publish_advisory, keyed=True),
+            Endpoint("GET", ("health",), None, none, self._health),
+            Endpoint("POST", ("_test", "reset"), None, none, self._reset, validate=schema.reset_body),
+            Endpoint("POST", ("tokens",), frozenset({OPS}), none, self._give_token,
+                     validate=schema.token_body, keyed=True),
+            Endpoint("POST", ("releases",), frozenset({FEED}), none, self._release,
+                     validate=schema.release_body, keyed=True),
+            Endpoint("POST", ("advisories",), frozenset({FEED}), none, self._publish_advisory,
+                     validate=schema.advisory_body, keyed=True),
             Endpoint("POST", ("advisories", None, "exploited"), frozenset({FEED}),
-                     self._resolve_advisory, schema.exploited_body, self._flag_exploited, keyed=True),
+                     self._resolve_advisory, self._flag_exploited,
+                     validate=schema.exploited_body, keyed=True),
             Endpoint("GET", ("advisories", None), frozenset({OPS}), self._resolve_advisory,
-                     None, self._read_advisory),
+                     self._read_advisory),
             Endpoint("GET", ("deployments", None), frozenset({TEAM, OPS}), self._resolve_deployment,
-                     None, self._read_deployment),
+                     self._read_deployment),
+            Endpoint("POST", ("deployments", None, "scans"), frozenset({SCANNER}),
+                     self._resolve_deployment, self._scan, validate=schema.scan_body, keyed=True),
+            Endpoint("POST", ("deployments", None, "changes"), frozenset({OPS}),
+                     self._resolve_deployment, self._change, validate=schema.change_body, keyed=True),
+            Endpoint("GET", ("exposures",), frozenset({TEAM, OPS}), none, self._list_exposures,
+                     validate_query=schema.exposure_query),
+            Endpoint("GET", ("summary",), frozenset({OPS}), none, self._summary),
         ]
 
     @staticmethod
@@ -211,7 +223,8 @@ class Service:
         if cmd.advisory_id in advisories:
             raise conflict("already_exists", "an advisory with that id exists")
         advisory = Advisory.from_command(cmd)
-        advisories[cmd.advisory_id] = advisory
+        self.state.add_advisory(advisory)
+        exposures.open_for_advisory(self.state, advisory)
         return Response(201, {"advisory": advisory.record()})
 
     @staticmethod
@@ -228,3 +241,37 @@ class Service:
     @staticmethod
     def _read_deployment(_caller: str, deployment: Deployment, _cmd: Any) -> Response:
         return Response(200, {"deployment": deployment.record()})
+
+    def _scan(self, _caller: str, deployment: Deployment, cmd: schema.ScanCmd) -> Response:
+        released = self.state.releases
+        if any((package, version) not in released for package, version, _key in cmd.packages):
+            raise conflict("unknown_release", "a listed package and version have not been released")
+        running = {package: key for package, _version, key in cmd.packages}
+        self.state.set_running(deployment, running, cmd.day)
+        exposures.sync_deployment(self.state, deployment, cmd.day)
+        return Response(200, {"deployment": deployment.record()})
+
+    @staticmethod
+    def _change(_caller: str, deployment: Deployment, cmd: schema.ChangeCmd) -> Response:
+        if cmd.criticality is not None:
+            deployment.criticality = cmd.criticality
+        if cmd.windows is not None:
+            deployment.windows = list(cmd.windows)
+        return Response(200, {"deployment": deployment.record()})
+
+    def _list_exposures(self, caller: str, _entity: Any, query: schema.ExposureQuery) -> Response:
+        state = self.state
+        team = caller[len(TEAM_PREFIX):] if _kind(caller) == TEAM else None
+        if query.deployment_id is not None:
+            deployment = state.deployments.get(query.deployment_id)
+            if deployment is None or (team is not None and deployment.team_id != team):
+                raise not_found("no such deployment")
+            deployment_ids = [query.deployment_id]
+        else:
+            deployment_ids = [d for d in state.sorted_deployment_ids
+                              if team is None or state.deployments[d].team_id == team]
+        page, has_more = exposures.listing(state, deployment_ids, query.limit, query.after)
+        return Response(200, {"exposures": page, "has_more": has_more})
+
+    def _summary(self, _caller: str, _entity: Any, _cmd: Any) -> Response:
+        return Response(200, exposures.summary(self.state))

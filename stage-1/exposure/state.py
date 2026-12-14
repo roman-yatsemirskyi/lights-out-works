@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Optional
 
+from .grammar import Version, in_range, version_text
 from .schema import AdvisoryCmd, RangeCmd, ResetCmd
 
 FEED = "feed"
@@ -23,17 +24,18 @@ class Deployment:
     team_id: str
     criticality: int
     windows: list[int]
-    packages: list[dict] = field(default_factory=list)
+    running: dict[str, Version] = field(default_factory=dict)   # package -> version it runs
     last_scan_day: Optional[int] = None
 
     def record(self) -> dict:
-        """The deployment as the API shows it."""
+        """The deployment as the API shows it, packages in package order."""
         return {
             "deployment_id": self.deployment_id,
             "team_id": self.team_id,
             "criticality": self.criticality,
             "windows": list(self.windows),
-            "packages": [dict(p) for p in self.packages],
+            "packages": [{"package": p, "version": version_text(self.running[p])}
+                         for p in sorted(self.running)],
             "last_scan_day": self.last_scan_day,
         }
 
@@ -60,10 +62,21 @@ class Advisory:
             "exploited_day": self.exploited_day,
         }
 
+    def covers(self, version: Version) -> bool:
+        """True when ``version`` is inside one of the advisory's ranges."""
+        return any(in_range(version, r.introduced_key, r.fixed_key) for r in self.ranges)
+
     @classmethod
     def from_command(cls, cmd: AdvisoryCmd) -> "Advisory":
         """A new, unflagged advisory published on the command's day."""
         return cls(cmd.advisory_id, cmd.package, cmd.ranges, cmd.severity, cmd.likelihood, cmd.day)
+
+
+@dataclass(frozen=True)
+class Exposure:
+    """An open exposure; its fix-by day is fixed when it opens and never changes."""
+    opened_day: int
+    fix_by: int
 
 
 @dataclass(frozen=True)
@@ -76,16 +89,20 @@ class StoredResponse:
 
 
 class State:
-    """Teams, callers and tokens, deployments, releases, advisories, stored responses, highest day."""
+    """Teams, callers and tokens, deployments, releases, advisories, exposures, stored responses."""
 
     def __init__(self) -> None:
         self.teams: set[str] = set()
         self.deployments: dict[str, Deployment] = {}
+        self.sorted_deployment_ids: list[str] = []
         self.token_owner: dict[str, str] = {}      # a current token -> caller id
         self.caller_token: dict[str, str] = {}     # caller id -> its current token
         self.tokens_ever: set[str] = set()         # every token any caller holds or has held
         self.releases: dict[tuple[str, str], int] = {}   # (package, version) -> release day
         self.advisories: dict[str, Advisory] = {}
+        self.advisories_by_package: dict[str, list[Advisory]] = {}
+        self.deployments_by_package: dict[str, set[str]] = {}   # package -> deployments running it
+        self.open_exposures: dict[str, dict[str, Exposure]] = {}   # deployment -> advisory -> exposure
         self.stored: dict[tuple[str, str], StoredResponse] = {}   # (caller id, key) -> response
         self.highest_day = 0
 
@@ -102,6 +119,7 @@ class State:
         for spec in cmd.deployments:
             state.deployments[spec.deployment_id] = Deployment(
                 spec.deployment_id, spec.team_id, spec.criticality, list(spec.windows))
+        state.sorted_deployment_ids = sorted(state.deployments)
         return state
 
     def set_token(self, caller: str, token: str) -> None:
@@ -117,3 +135,17 @@ class State:
         """Record an accepted day (the highest accepted day only ever rises)."""
         if day > self.highest_day:
             self.highest_day = day
+
+    def add_advisory(self, advisory: Advisory) -> None:
+        """Record a new advisory and index it by package."""
+        self.advisories[advisory.advisory_id] = advisory
+        self.advisories_by_package.setdefault(advisory.package, []).append(advisory)
+
+    def set_running(self, deployment: Deployment, running: dict[str, Version], day: int) -> None:
+        """Replace what a deployment runs (a scan) and keep the package index in step."""
+        for package in deployment.running.keys() - running.keys():
+            self.deployments_by_package[package].discard(deployment.deployment_id)
+        for package in running:
+            self.deployments_by_package.setdefault(package, set()).add(deployment.deployment_id)
+        deployment.running = running
+        deployment.last_scan_day = day
