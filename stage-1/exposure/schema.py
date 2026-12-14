@@ -1,0 +1,273 @@
+"""Request validators: raw bytes or parsed JSON in, a normalised command or a 422 out.
+
+A body, or an object inside it, with a member that is not named for it is refused,
+as is a missing member, a wrong type or a value out of range.
+"""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from typing import Any, NoReturn, Optional
+
+from .errors import validation_failed
+from .grammar import (is_criticality, is_day, is_id, is_int, is_package_name,
+                      is_windows, parse_version, Version)
+
+MAX_RANGES = 10
+MAX_KEY_LENGTH = 200
+
+
+# ---------------------------------------------------------------- commands ----
+@dataclass(frozen=True)
+class ReleaseCmd:
+    package: str
+    version: str
+    version_key: Version
+    day: int
+
+
+@dataclass(frozen=True)
+class RangeCmd:
+    introduced: Optional[str]
+    fixed: Optional[str]
+
+
+@dataclass(frozen=True)
+class AdvisoryCmd:
+    advisory_id: str
+    package: str
+    ranges: tuple[RangeCmd, ...]
+    severity: int
+    likelihood: int
+    day: int
+
+
+@dataclass(frozen=True)
+class ExploitedCmd:
+    day: int
+
+
+@dataclass(frozen=True)
+class TokenCmd:
+    """Give a new token to a team (``team_id``) or to the feed / scanner (``role``)."""
+    team_id: Optional[str]
+    role: Optional[str]
+    token: str
+    day: int
+
+
+@dataclass(frozen=True)
+class TeamSpec:
+    team_id: str
+    token: str
+
+
+@dataclass(frozen=True)
+class DeploymentSpec:
+    deployment_id: str
+    team_id: str
+    criticality: int
+    windows: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class ResetCmd:
+    teams: tuple[TeamSpec, ...]
+    deployments: tuple[DeploymentSpec, ...]
+    feed_token: str
+    scanner_token: str
+    ops_token: str
+
+
+# ------------------------------------------------------------------ parsing ----
+def _no_duplicate_names(pairs: list[tuple[str, Any]]) -> dict:
+    result: dict = {}
+    for name, value in pairs:
+        if name in result:
+            raise ValueError("duplicate member name")
+        result[name] = value
+    return result
+
+
+def _reject_constant(_name: str) -> NoReturn:
+    raise ValueError("NaN and Infinity are not JSON")
+
+
+def _reject_float(_text: str) -> NoReturn:
+    raise ValueError("numbers with a fraction or an exponent are not integers")
+
+
+def parse_json(raw: bytes) -> Any:
+    """Parse a request body as strict JSON.
+
+    Raises ApiError 422 for invalid UTF-8, malformed JSON, repeated member names, NaN,
+    Infinity, numbers that are not plain integers, integers too long to convert, and
+    nesting too deep to parse.
+    """
+    try:
+        return json.loads(
+            raw.decode("utf-8"),
+            object_pairs_hook=_no_duplicate_names,
+            parse_constant=_reject_constant,
+            parse_float=_reject_float,
+        )
+    except (ValueError, RecursionError):
+        raise validation_failed("the body is not valid JSON of the expected kind") from None
+
+
+def canonical(value: Any) -> str:
+    """The text that two bodies share exactly when they are the same JSON value."""
+    return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+
+# --------------------------------------------------------------- primitives ----
+def _object(body: Any, required: set[str], optional: frozenset[str] = frozenset()) -> dict:
+    if not isinstance(body, dict):
+        raise validation_failed("the body must be a JSON object")
+    unknown = set(body) - required - optional
+    if unknown:
+        raise validation_failed("the body has a member that is not named for it")
+    if not required <= set(body):
+        raise validation_failed("the body lacks a required member")
+    return body
+
+
+def _day(value: Any) -> int:
+    if not is_day(value):
+        raise validation_failed("day must be an integer from 0 up to the largest accepted day")
+    return value
+
+
+def _token(value: Any) -> str:
+    if not isinstance(value, str) or not value:
+        raise validation_failed("a token must be a non-empty string")
+    return value
+
+
+def _id(value: Any, what: str) -> str:
+    if not is_id(value):
+        raise validation_failed("%s must be 1 to 64 of A-Z a-z 0-9 _ . : -" % what)
+    return value
+
+
+def _package(value: Any) -> str:
+    if not is_package_name(value):
+        raise validation_failed("package must be a package name")
+    return value
+
+
+def _version(value: Any) -> tuple[str, Version]:
+    key = parse_version(value)
+    if key is None:
+        raise validation_failed("a version must be MAJOR.MINOR.PATCH")
+    return value, key
+
+
+# ----------------------------------------------------------------- endpoints ----
+def validate_idempotency_key(values: tuple[str, ...]) -> str:
+    """The Idempotency-Key header: exactly one value of 1 to 200 characters after trimming."""
+    if len(values) != 1:
+        raise validation_failed("an Idempotency-Key header of 1 to 200 characters is required")
+    key = values[0].strip(" \t")
+    if not 1 <= len(key) <= MAX_KEY_LENGTH:
+        raise validation_failed("an Idempotency-Key header of 1 to 200 characters is required")
+    return key
+
+
+def release_body(body: Any) -> ReleaseCmd:
+    """Validate the body of POST /releases."""
+    obj = _object(body, {"package", "version", "day"})
+    package = _package(obj["package"])
+    version, key = _version(obj["version"])
+    return ReleaseCmd(package, version, key, _day(obj["day"]))
+
+
+def _range(value: Any) -> RangeCmd:
+    obj = _object(value, {"introduced", "fixed"})
+    ends: list[Optional[tuple[str, Version]]] = []
+    for name in ("introduced", "fixed"):
+        ends.append(None if obj[name] is None else _version(obj[name]))
+    introduced, fixed = ends
+    if introduced is not None and fixed is not None and not introduced[1] < fixed[1]:
+        raise validation_failed("introduced must be older than fixed")
+    return RangeCmd(introduced[0] if introduced else None, fixed[0] if fixed else None)
+
+
+def advisory_body(body: Any) -> AdvisoryCmd:
+    """Validate the body of POST /advisories."""
+    obj = _object(body, {"advisory_id", "package", "ranges", "severity", "likelihood", "day"})
+    advisory_id = _id(obj["advisory_id"], "advisory_id")
+    package = _package(obj["package"])
+    ranges = obj["ranges"]
+    if not isinstance(ranges, list) or not 1 <= len(ranges) <= MAX_RANGES:
+        raise validation_failed("ranges must be a list of 1 to 10 ranges")
+    parsed = tuple(_range(r) for r in ranges)
+    severity, likelihood = obj["severity"], obj["likelihood"]
+    if not is_int(severity) or not 0 <= severity <= 100:
+        raise validation_failed("severity must be an integer from 0 to 100")
+    if not is_int(likelihood) or not 0 <= likelihood <= 1000:
+        raise validation_failed("likelihood must be an integer from 0 to 1000")
+    return AdvisoryCmd(advisory_id, package, parsed, severity, likelihood, _day(obj["day"]))
+
+
+def exploited_body(body: Any) -> ExploitedCmd:
+    """Validate the body of POST /advisories/{id}/exploited."""
+    return ExploitedCmd(_day(_object(body, {"day"})["day"]))
+
+
+def token_body(body: Any) -> TokenCmd:
+    """Validate the body of POST /tokens: exactly one of team_id and role, plus token and day."""
+    obj = _object(body, {"token", "day"}, frozenset({"team_id", "role"}))
+    has_team, has_role = "team_id" in obj, "role" in obj
+    if has_team == has_role:
+        raise validation_failed("name exactly one of team_id and role")
+    token = _token(obj["token"])
+    day = _day(obj["day"])
+    if has_team:
+        return TokenCmd(_id(obj["team_id"], "team_id"), None, token, day)
+    role = obj["role"]
+    if not isinstance(role, str) or role not in ("feed", "scanner"):
+        raise validation_failed("role must be feed or scanner")
+    return TokenCmd(None, role, token, day)
+
+
+def reset_body(body: Any) -> ResetCmd:
+    """Validate the body of POST /_test/reset (ids and tokens unique, teams referenced exist)."""
+    obj = _object(body, {"teams", "deployments", "feed_token", "scanner_token", "ops_token"})
+    if not isinstance(obj["teams"], list) or not isinstance(obj["deployments"], list):
+        raise validation_failed("teams and deployments must be lists")
+    teams = []
+    for entry in obj["teams"]:
+        team = _object(entry, {"team_id", "token"})
+        teams.append(TeamSpec(_id(team["team_id"], "team_id"), _token(team["token"])))
+    deployments = []
+    for entry in obj["deployments"]:
+        dep = _object(entry, {"deployment_id", "team_id", "criticality", "windows"})
+        if not is_criticality(dep["criticality"]):
+            raise validation_failed("criticality must be an integer from 1 to 5")
+        if not is_windows(dep["windows"]):
+            raise validation_failed("windows must be a non-empty list of distinct integers from 0 to 6")
+        deployments.append(DeploymentSpec(
+            _id(dep["deployment_id"], "deployment_id"), _id(dep["team_id"], "team_id"),
+            dep["criticality"], tuple(dep["windows"])))
+    cmd = ResetCmd(tuple(teams), tuple(deployments), _token(obj["feed_token"]),
+                   _token(obj["scanner_token"]), _token(obj["ops_token"]))
+    _check_reset_uniqueness(cmd)
+    return cmd
+
+
+def _check_reset_uniqueness(cmd: ResetCmd) -> None:
+    team_ids = [t.team_id for t in cmd.teams]
+    if len(set(team_ids)) != len(team_ids):
+        raise validation_failed("team ids must be unique")
+    deployment_ids = [d.deployment_id for d in cmd.deployments]
+    if len(set(deployment_ids)) != len(deployment_ids):
+        raise validation_failed("deployment ids must be unique")
+    known_teams = set(team_ids)
+    if any(d.team_id not in known_teams for d in cmd.deployments):
+        raise validation_failed("every deployment must belong to a listed team")
+    tokens = [t.token for t in cmd.teams] + [cmd.feed_token, cmd.scanner_token, cmd.ops_token]
+    if len(set(tokens)) != len(tokens):
+        raise validation_failed("tokens must be unique across all callers")
+
+

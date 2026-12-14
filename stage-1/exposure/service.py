@@ -1,0 +1,230 @@
+"""The request pipeline and the endpoints of stage 1.
+
+``Service.handle`` is the one place where the specification's order of checks lives:
+route, token, permission, ids in the path, body (with the Idempotency-Key header),
+repeated key, stale day, then the state the request needs, then the change itself.
+
+The service is deterministic: it never reads a clock, and it is not thread-safe on its
+own; the HTTP adapter calls ``handle`` under one lock.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Any, Callable, Optional
+from urllib.parse import unquote
+
+from . import schema
+from .errors import ApiError, conflict, forbidden, not_found, unauthenticated
+from .state import (Advisory, Deployment, FEED, OPS, State, StoredResponse, TEAM_PREFIX,
+                    team_caller)
+
+TEAM = "team"
+_AUTH_RE = re.compile(r"([!-~]+)[ \t]+(.*?)[ \t]*", re.DOTALL)
+
+
+@dataclass(frozen=True)
+class Request:
+    """One HTTP request as the pipeline sees it."""
+    method: str
+    path: str                              # the target without its query string
+    authorization: tuple[str, ...]         # every Authorization header value
+    idempotency_key: tuple[str, ...]       # every Idempotency-Key header value
+    body: bytes
+
+
+@dataclass(frozen=True)
+class Response:
+    """An answer: the status and the JSON object to send (None: no body)."""
+    status: int
+    body: Optional[dict]
+
+
+@dataclass(frozen=True)
+class Endpoint:
+    method: str
+    pattern: tuple[Optional[str], ...]     # literal segments; None stands for one id
+    callers: Optional[frozenset[str]]      # allowed caller kinds; None: no token needed
+    resolve: Callable[[str, tuple[str, ...]], Any]
+    validate: Optional[Callable[[Any], Any]]
+    apply: Callable[[str, Any, Any], Response]
+    keyed: bool = False
+
+
+def _split_path(path: str) -> list[str]:
+    """The percent-decoded segments of a path (each decoded once, after splitting)."""
+    return [unquote(segment, errors="replace") for segment in path[1:].split("/")]
+
+
+def _kind(caller: str) -> str:
+    return TEAM if caller.startswith(TEAM_PREFIX) else caller
+
+
+class Service:
+    """The whole service: state plus the pipeline."""
+
+    def __init__(self) -> None:
+        self.state = State()
+        self._routes = self._build_routes()
+
+    # ------------------------------------------------------------ pipeline ----
+    def handle(self, req: Request) -> Response:
+        """Answer one request; every refusal is a Response with the error shape."""
+        try:
+            return self._handle(req)
+        except ApiError as err:
+            return Response(err.status, err.body())
+
+    def _handle(self, req: Request) -> Response:
+        segments = _split_path(req.path) if req.path.startswith("/") else None
+        match = self._route(req.method, segments) if segments is not None else None
+        if match is None:
+            raise not_found("no such endpoint")
+        endpoint, ids = match
+        caller = self._authorise(endpoint, req)
+        entity = endpoint.resolve(caller, ids)
+        parsed = cmd = key = None
+        if endpoint.validate is not None:
+            parsed = schema.parse_json(req.body)
+            cmd = endpoint.validate(parsed)
+        if endpoint.keyed:
+            key = schema.validate_idempotency_key(req.idempotency_key)
+            request_id = "%s /%s" % (req.method, "/".join(segments))
+            repeated = self._repeat(caller, key, request_id, parsed)
+            if repeated is not None:
+                return repeated
+        if not endpoint.keyed:
+            return endpoint.apply(caller, entity, cmd)
+        state = self.state
+        try:
+            if cmd.day < state.highest_day:
+                raise conflict("stale_time", "day is lower than the highest accepted day")
+            response = endpoint.apply(caller, entity, cmd)
+        except ApiError as err:
+            response = Response(err.status, err.body())
+        state.stored[(caller, key)] = StoredResponse(
+            request_id, schema.canonical(parsed), response.status, response.body)
+        if response.status in (200, 201):
+            state.raise_day(cmd.day)
+        return response
+
+    def _route(self, method: str, segments: list[str]) -> Optional[tuple[Endpoint, tuple[str, ...]]]:
+        for endpoint in self._routes:
+            if endpoint.method != method or len(endpoint.pattern) != len(segments):
+                continue
+            if all(p is None or p == s for p, s in zip(endpoint.pattern, segments)):
+                return endpoint, tuple(s for p, s in zip(endpoint.pattern, segments) if p is None)
+        return None
+
+    def _authorise(self, endpoint: Endpoint, req: Request) -> str:
+        """The caller id of the request; 401 without a known token, 403 if it may not call."""
+        if endpoint.callers is None:
+            return ""
+        if len(req.authorization) != 1:
+            raise unauthenticated()
+        match = _AUTH_RE.fullmatch(req.authorization[0])
+        if match is None or match.group(1).lower() != "bearer":
+            raise unauthenticated()
+        caller = self.state.token_owner.get(match.group(2))
+        if caller is None:
+            raise unauthenticated()
+        if _kind(caller) not in endpoint.callers:
+            raise forbidden()
+        return caller
+
+    def _repeat(self, caller: str, key: str, request_id: str, parsed: Any) -> Optional[Response]:
+        """The stored answer of a repeated request; 409 for the same key on another request."""
+        stored = self.state.stored.get((caller, key))
+        if stored is None:
+            return None
+        if stored.request_id != request_id or stored.body != schema.canonical(parsed):
+            raise conflict("idempotency_key_reuse", "this Idempotency-Key was used for another request")
+        return Response(stored.status, stored.payload)
+
+    # ----------------------------------------------------------- resolvers ----
+    @staticmethod
+    def _no_path_ids(_caller: str, _ids: tuple[str, ...]) -> None:
+        return None
+
+    def _resolve_advisory(self, _caller: str, ids: tuple[str, ...]) -> Advisory:
+        advisory = self.state.advisories.get(ids[0])
+        if advisory is None:
+            raise not_found("no such advisory")
+        return advisory
+
+    def _resolve_deployment(self, caller: str, ids: tuple[str, ...]) -> Deployment:
+        deployment = self.state.deployments.get(ids[0])
+        if deployment is None or (
+                _kind(caller) == TEAM and team_caller(deployment.team_id) != caller):
+            raise not_found("no such deployment")
+        return deployment
+
+    # ----------------------------------------------------------- endpoints ----
+    def _build_routes(self) -> list[Endpoint]:
+        none = self._no_path_ids
+        return [
+            Endpoint("GET", ("health",), None, none, None, self._health),
+            Endpoint("POST", ("_test", "reset"), None, none, schema.reset_body, self._reset),
+            Endpoint("POST", ("tokens",), frozenset({OPS}), none, schema.token_body,
+                     self._give_token, keyed=True),
+            Endpoint("POST", ("releases",), frozenset({FEED}), none, schema.release_body,
+                     self._release, keyed=True),
+            Endpoint("POST", ("advisories",), frozenset({FEED}), none, schema.advisory_body,
+                     self._publish_advisory, keyed=True),
+            Endpoint("POST", ("advisories", None, "exploited"), frozenset({FEED}),
+                     self._resolve_advisory, schema.exploited_body, self._flag_exploited, keyed=True),
+            Endpoint("GET", ("advisories", None), frozenset({OPS}), self._resolve_advisory,
+                     None, self._read_advisory),
+            Endpoint("GET", ("deployments", None), frozenset({TEAM, OPS}), self._resolve_deployment,
+                     None, self._read_deployment),
+        ]
+
+    @staticmethod
+    def _health(_caller: str, _entity: Any, _cmd: Any) -> Response:
+        return Response(200, {"status": "ok"})
+
+    def _reset(self, _caller: str, _entity: Any, cmd: schema.ResetCmd) -> Response:
+        self.state = State.from_reset(cmd)
+        return Response(204, None)
+
+    def _give_token(self, _caller: str, _entity: Any, cmd: schema.TokenCmd) -> Response:
+        state = self.state
+        if cmd.team_id is not None and cmd.team_id not in state.teams:
+            raise not_found("no such team")
+        if cmd.token in state.tokens_ever:
+            raise conflict("token_taken", "that token is held or was held by a caller")
+        if cmd.team_id is not None:
+            state.set_token(team_caller(cmd.team_id), cmd.token)
+            return Response(200, {"token": {"team_id": cmd.team_id, "day": cmd.day}})
+        state.set_token(cmd.role, cmd.token)
+        return Response(200, {"token": {"role": cmd.role, "day": cmd.day}})
+
+    def _release(self, _caller: str, _entity: Any, cmd: schema.ReleaseCmd) -> Response:
+        released = self.state.releases
+        if (cmd.package, cmd.version) in released:
+            raise conflict("already_released", "that package and version are already released")
+        released[(cmd.package, cmd.version)] = cmd.day
+        return Response(201, {"release": {"package": cmd.package, "version": cmd.version, "day": cmd.day}})
+
+    def _publish_advisory(self, _caller: str, _entity: Any, cmd: schema.AdvisoryCmd) -> Response:
+        advisories = self.state.advisories
+        if cmd.advisory_id in advisories:
+            raise conflict("already_exists", "an advisory with that id exists")
+        advisory = Advisory.from_command(cmd)
+        advisories[cmd.advisory_id] = advisory
+        return Response(201, {"advisory": advisory.record()})
+
+    @staticmethod
+    def _flag_exploited(_caller: str, advisory: Advisory, cmd: schema.ExploitedCmd) -> Response:
+        if advisory.exploited_day is not None:
+            raise conflict("already_exploited", "that advisory is already flagged exploited")
+        advisory.exploited_day = cmd.day
+        return Response(200, {"advisory": advisory.record()})
+
+    @staticmethod
+    def _read_advisory(_caller: str, advisory: Advisory, _cmd: Any) -> Response:
+        return Response(200, {"advisory": advisory.record()})
+
+    @staticmethod
+    def _read_deployment(_caller: str, deployment: Deployment, _cmd: Any) -> Response:
+        return Response(200, {"deployment": deployment.record()})
