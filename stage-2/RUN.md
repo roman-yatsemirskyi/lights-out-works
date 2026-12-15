@@ -20,7 +20,7 @@ PORT=8080 DATA_DIR=exposure-data python -m exposure
 
 On Windows PowerShell the same start is `$env:PORT="8080"; $env:DATA_DIR="exposure-data"; python -m exposure`.
 
-The service loads what is saved before it opens the port, so `GET /health` answers only when the state is back. Exit codes: 0 after SIGTERM or SIGINT; 1 when a write or flush of the data directory fails; 2 when `PORT` is not a port number or the port cannot be bound; 3 when the data directory cannot be used or holds damaged data.
+The service loads what is saved before it opens the port, so `GET /health` answers only when the state is back. Exit codes: 0 after SIGTERM or SIGINT; 1 when a write or flush of the data directory fails; 2 when `PORT` is not a port number or the port cannot be bound; 3 when the data directory cannot be used, holds damaged data, or holds a snapshot written by the first service (the service then serves nothing and leaves that directory exactly as it was; move that state with an export there and an import here).
 
 ## Ecosystems
 
@@ -28,4 +28,4 @@ A package is its ecosystem and its name together. The ecosystems are `plain` (th
 
 ## Moving a state
 
-`GET /_test/export` returns the whole state as one JSON document (`"version": 2`) and `POST /_test/import` replaces the state with such a document (answer `204`; a document that was changed, or is incomplete, is refused with `422` and nothing changes). Neither needs a token: like `POST /_test/reset`, they are for tests and for moving a state to another service.
+`GET /_test/export` returns the whole state as one JSON document (`"version": 2`) and `POST /_test/import` replaces the state with such a document, or with a document exported by the first service (version 1; every package in it becomes `plain`) (answer `204`; a document that was changed, or is incomplete, is refused with `422` and nothing changes). Neither needs a token: like `POST /_test/reset`, they are for tests and for moving a state to another service.

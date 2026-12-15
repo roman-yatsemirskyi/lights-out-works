@@ -4,7 +4,9 @@ Two things live here because they share one format:
 
 * the **export document** (``GET /_test/export``, ``POST /_test/import``): the whole state as
   ``{"format", "version", "state", "digest"}``; reading one back validates every member and
-  every cross-reference, and builds a new ``State`` (the live one is never touched);
+  every cross-reference, and builds a new ``State`` (the live one is never touched).  An import
+  also takes a document that the first service exported (version 1); a snapshot file never
+  does;
 * the **store**: a snapshot file plus a journal in ``DATA_DIR``.  Each journal line is written
   to the operating system before the request is answered, so a killed process loses nothing it
   answered; the journal is flushed to the disk about every 50 ms, at every checkpoint and at a
@@ -18,8 +20,10 @@ Layout of ``DATA_DIR`` (generation ``N`` counts the snapshots written so far)::
 A new generation is written to ``snapshot-N.json.tmp``, fsynced, renamed into place, and only
 then are the older files removed, so a crash at any moment leaves a complete snapshot.  A
 torn last journal line (a crash in the middle of an append) is cut off at the next start; a
-damaged line anywhere else, or a damaged snapshot, stops the start: the data is not silently
-replaced by an older or emptier state.
+damaged line anywhere else, a damaged snapshot, or a snapshot written by the first service
+(document version 1) stops the start: the data is not silently replaced by an older or emptier
+state.  A directory of the first service is refused before any file in it is removed or changed;
+its state moves to this service by export there and import here.
 """
 from __future__ import annotations
 
@@ -51,7 +55,8 @@ _JOURNAL_RE = re.compile(r"journal-([0-9]+)\.log")
 
 
 class StorageError(Exception):
-    """The data directory cannot be read or written, or holds damaged data."""
+    """The data directory cannot be read or written, holds damaged data, or holds a snapshot
+    written by the first service (a version 1 document), which this service does not read."""
 
 
 # ================================================================ the document ====
@@ -141,7 +146,11 @@ def parse_document(parsed: Any) -> State:
 
 def parse_snapshot(parsed: Any) -> State:
     """The state a snapshot file holds: a version 2 document only.  A data directory of the
-    first service is not read (ADR-15); its state moves by export and import."""
+    first service is not read (ADR-15); its state moves by export and import.
+
+    Raises ApiError 422 (``validation_failed``) for anything that is not a version 2 export of
+    this service, a version 1 document included; ``Store._load_snapshot`` turns that into a
+    StorageError."""
     return _parse(parsed, (VERSION,))
 
 
@@ -461,7 +470,10 @@ class Store:
         """Load the saved state into ``service`` and open the journal; returns the lines replayed.
 
         ``make_request`` builds a ``service.Request`` from its six fields.  Raises
-        StorageError when the directory cannot be used or its data is damaged.
+        StorageError when the directory cannot be used, when its data is damaged, or when its
+        snapshot was written by the first service (document version 1).  The snapshot is read
+        first, so a directory of the first service is refused with every file left as it was; a
+        damaged journal line is found later, after an unfinished ``.tmp`` file has been removed.
         """
         try:
             os.makedirs(self.directory, exist_ok=True)

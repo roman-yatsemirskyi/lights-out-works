@@ -8,7 +8,9 @@ disk within about 50 ms and at a clean shutdown.
 Exit codes: 0 after SIGTERM or SIGINT; 1 when a write or a flush of the data directory fails
 (while serving the answer to that request is 500; the next start reads what the disk holds);
 2 when PORT is not a port number or the port cannot be bound; 3 when the data directory
-cannot be used or holds damaged data (nothing is served and nothing is changed).
+cannot be used, holds damaged data, or holds a snapshot written by the first service (nothing
+is served; a directory of the first service is left exactly as it was, and its state moves to
+this service by export there and import here).
 """
 from __future__ import annotations
 
