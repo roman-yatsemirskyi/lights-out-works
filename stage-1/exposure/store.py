@@ -24,6 +24,7 @@ import hashlib
 import json
 import os
 import re
+import threading
 import zlib
 from typing import Any, Iterable, Optional
 
@@ -322,6 +323,22 @@ class Store:
         self.directory = directory
         self.generation = 0
         self._journal: Any = None
+        # Group commit: lines are queued in ``_buffer`` one at a time under the caller's lock;
+        # the thread that finds queued lines to flush becomes the leader and writes all of
+        # them and runs one fsync, while the others queue more or wait for it.  Queuing
+        # does not touch the file, so it never waits for a disk flush (on Windows a write
+        # waits for a flush running on the same handle).  ``_written`` and ``_synced`` count
+        # lines (they only rise); ``_syncing`` is true while a leader runs; ``_error`` is the
+        # first failure, after which nothing is answered.
+        # A request that must wait sleeps on its own event, which is set only when its lines
+        # are durable (or the disk failed): one flush never wakes requests it does not serve.
+        self._cond = threading.Condition()
+        self._buffer: list[bytes] = []
+        self._written = 0
+        self._synced = 0
+        self._syncing = False
+        self._waiters: list[tuple[int, threading.Event]] = []
+        self._error: Optional[StorageError] = None
 
     # ------------------------------------------------------------ paths ----
     def _snapshot(self, generation: int) -> str:
@@ -410,14 +427,81 @@ class Store:
                     pass                            # a leftover is harmless: the newest generation wins
 
     # ---------------------------------------------------------- writing ----
-    def append(self, request: Request) -> None:
-        """Make one applied request durable; raises StorageError when it cannot be."""
+    def append(self, request: Any) -> None:
+        """Queue one applied request for the journal (not yet durable: see ``wait_durable``).
+
+        Callers hold one lock around the change and this call, so lines are in the order the
+        changes were made.
+        """
+        line = journal_line(request)
+        with self._cond:
+            if self._error is not None:
+                raise self._error
+            self._buffer.append(line)
+            self._written += 1
+
+    @property
+    def written(self) -> int:
+        """The number of lines written so far: an answer that depends on them waits for this many."""
+        with self._cond:
+            return self._written
+
+    def _fail(self, error: StorageError) -> StorageError:
+        with self._cond:
+            if self._error is None:
+                self._error = error
+            for _upto, event in self._waiters:
+                event.set()                      # they find the error and raise it
+            self._waiters.clear()
+            return self._error
+
+    def _wake_locked(self) -> None:
+        """After a flush: wake the waiters it served, and one of the others to lead the next flush."""
+        still = []
+        for upto, event in self._waiters:
+            if upto <= self._synced:
+                event.set()
+            else:
+                still.append((upto, event))
+        if still:
+            still.pop(0)[1].set()                # it leads the next flush, which serves them all
+        self._waiters = still
+
+    def wait_durable(self, upto: int) -> None:
+        """Return when the first ``upto`` lines are on disk; raises StorageError when they cannot be.
+
+        The first thread that finds lines to flush writes all queued lines and runs one fsync;
+        the others that need them sleep until that flush (or the next one) has served them,
+        so many requests share one disk flush.
+        """
+        while True:
+            with self._cond:
+                if self._error is not None:
+                    raise self._error
+                if self._synced >= upto:
+                    return
+                if not self._syncing:
+                    self._syncing = True
+                    lines, self._buffer = self._buffer, []
+                    target, journal = self._written, self._journal
+                    break
+                event = threading.Event()
+                self._waiters.append((upto, event))
+            event.wait()
         try:
-            self._journal.write(journal_line(request))
-            self._journal.flush()
-            os.fsync(self._journal.fileno())
+            journal.write(b"".join(lines))
+            journal.flush()
+            os.fsync(journal.fileno())
         except (OSError, ValueError) as exc:
-            raise StorageError("cannot write the journal: %s" % exc) from exc
+            with self._cond:
+                self._syncing = False
+                self._cond.notify_all()
+            raise self._fail(StorageError("cannot sync the journal: %s" % exc)) from exc
+        with self._cond:
+            self._synced = max(self._synced, target)
+            self._syncing = False
+            self._cond.notify_all()              # a checkpoint may be waiting to swap the journal
+            self._wake_locked()
 
     def checkpoint(self, state: State) -> None:
         """Make ``state`` the new snapshot and start an empty journal; raises StorageError."""
@@ -433,8 +517,14 @@ class Store:
             journal = open(self._journal_path(generation), "ab")
             self._sync_directory()
         except OSError as exc:
-            raise StorageError("cannot write the snapshot: %s" % exc) from exc
-        old, self._journal, self.generation = self._journal, journal, generation
+            raise self._fail(StorageError("cannot write the snapshot: %s" % exc)) from exc
+        with self._cond:
+            while self._syncing:                 # nobody may be flushing the journal being closed
+                self._cond.wait()
+            old, self._journal, self.generation = self._journal, journal, generation
+            self._buffer = []                    # the snapshot holds every line queued before it
+            self._synced = self._written
+            self._wake_locked()
         if old is not None:
             old.close()
         for stale in (self._snapshot(generation - 1), self._journal_path(generation - 1)):

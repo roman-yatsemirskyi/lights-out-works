@@ -7,6 +7,7 @@ chunk) is answered ``422 validation_failed`` and the connection is closed afterw
 """
 from __future__ import annotations
 
+import _thread
 import json
 import os
 import re
@@ -222,18 +223,31 @@ class Handler(BaseHTTPRequestHandler):
             body, query,
         )
         server: "ExposureServer" = self.server  # type: ignore[assignment]
+        store = server.store
         try:
+            # The change and its journal line are made under the one lock, so lines are in
+            # the order of the changes.  The disk flush happens after the lock is released:
+            # requests that arrive meanwhile are applied and share the next flush.
             with server.lock:
                 response = server.service.handle(request)
-                if response.persist and server.store is not None:
+                if store is not None:
                     try:
                         if response.persist == SNAPSHOT:
-                            server.store.checkpoint(server.service.state)
-                        else:
-                            server.store.append(request)
+                            store.checkpoint(server.service.state)
+                        elif response.persist:
+                            store.append(request)
                     except StorageError as exc:
                         print("exposure: %s" % exc, file=sys.stderr, flush=True)
                         self._die()
+                    pending = store.written
+            if store is not None:
+                # Nothing is answered before everything it could show is on disk: a write's own
+                # line, and the lines of earlier writes that a read or a repeated key may show.
+                try:
+                    store.wait_durable(pending)
+                except StorageError as exc:
+                    print("exposure: %s" % exc, file=sys.stderr, flush=True)
+                    self._die()
         except Exception:                                 # a defect: never leak details
             traceback.print_exc(file=sys.stderr)
             response = Response(500, {"error": {"code": "internal_error", "message": "internal error"}})
@@ -248,6 +262,15 @@ class ExposureServer(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 128
     allow_reuse_address = sys.platform != "win32"   # on Windows it would allow stealing the port
+
+    def process_request(self, request, client_address):  # noqa: D102 (stdlib signature)
+        """Serve the connection in a new thread, without waiting for that thread to start.
+
+        ``Thread.start`` blocks the accepting thread until the new thread has run once; with
+        dozens of busy threads that wait is many milliseconds per connection, and 50
+        connections that arrive together queue behind it.
+        """
+        _thread.start_new_thread(self.process_request_thread, (request, client_address))
 
     def __init__(self, address: tuple[str, int], service: Service, store: Optional[Store] = None) -> None:
         self.service = service

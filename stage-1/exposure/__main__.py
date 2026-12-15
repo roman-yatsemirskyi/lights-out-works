@@ -25,6 +25,10 @@ DEFAULT_DATA_DIR = "data"
 # Days are accepted up to 4,000 digits; keep the runtime's own limit on converting integers
 # to and from text at its default so that a longer number is refused quickly, never parsed.
 INT_DIGITS_LIMIT = 4300
+# With 50 connections in flight every request thread wants the interpreter many times (each
+# read and write of a socket); the default 5 ms before a waiting thread may take its turn
+# adds up to most of a request's time.  A shorter wait keeps each request's latency low.
+SWITCH_INTERVAL = 0.0005
 
 
 def read_port(environ: Mapping[str, str]) -> int:
@@ -48,6 +52,7 @@ def read_data_dir(environ: Mapping[str, str]) -> str:
 def main() -> int:
     """Load the saved state, then serve until a termination signal arrives."""
     sys.set_int_max_str_digits(INT_DIGITS_LIMIT)
+    sys.setswitchinterval(SWITCH_INTERVAL)
     try:
         port = read_port(os.environ)
     except ValueError as exc:

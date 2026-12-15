@@ -75,14 +75,23 @@ class Service:
     def __init__(self) -> None:
         self.state = State()
         self._routes = self._build_routes()
+        # The summary reads every open exposure; it is kept until the next change of state
+        # (ADR-10).  Only requests that persist something change the state.
+        self._summary_cache: Optional[dict] = None
 
     # ------------------------------------------------------------ pipeline ----
     def handle(self, req: Request) -> Response:
         """Answer one request; every refusal is a Response with the error shape."""
         try:
-            return self._handle(req)
+            response = self._handle(req)
         except ApiError as err:
             return Response(err.status, err.body())
+        except Exception:                      # a defect half-way through a change: forget the cache
+            self._summary_cache = None
+            raise
+        if response.persist:
+            self._summary_cache = None
+        return response
 
     def _handle(self, req: Request) -> Response:
         segments = _split_path(req.path) if req.path.startswith("/") else None
@@ -299,4 +308,6 @@ class Service:
         return Response(200, {"exposures": page, "has_more": has_more})
 
     def _summary(self, _caller: str, _entity: Any, _cmd: Any) -> Response:
-        return Response(200, exposures.summary(self.state))
+        if self._summary_cache is None:
+            self._summary_cache = exposures.summary(self.state)
+        return Response(200, self._summary_cache)
