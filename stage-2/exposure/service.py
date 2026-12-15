@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Optional
 from urllib.parse import unquote
 
-from . import exposures, planner, schema, store
+from . import dashboard, exposures, planner, schema, store
 from .errors import ApiError, conflict, forbidden, not_found, unauthenticated
 from .state import (Advisory, Deployment, FEED, OPS, Running, SCANNER, State, StoredResponse,
                     TEAM_PREFIX, team_caller)
@@ -42,13 +42,16 @@ SNAPSHOT = "snapshot"     # the request replaced the state: write it as a new sn
 @dataclass(frozen=True)
 class Response:
     """An answer: the status, the JSON object to send (None: no body), and how the change
-    that came with it must be made durable before the answer leaves (``persist``)."""
+    that came with it must be made durable before the answer leaves (``persist``).  The
+    dashboard answers with a ``page`` (HTML text) and its ``headers`` instead of a JSON body."""
     status: int
     body: Optional[dict]
     persist: str = NOT_STORED
     # What the journal keeps besides the request, so that replay need not compute it again:
     # the plan of an accepted POST /plans (ADR-6).
     result: Optional[dict] = None
+    page: Optional[str] = None
+    headers: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -60,6 +63,7 @@ class Endpoint:
     apply: Callable[[str, Any, Any], Response]
     validate: Optional[Callable[[Any], Any]] = None          # JSON body -> command
     validate_query: Optional[Callable[[str], Any]] = None    # query string -> command
+    validate_form: Optional[Callable[[bytes], Any]] = None   # urlencoded form body -> command
     keyed: bool = False
 
 
@@ -125,6 +129,8 @@ class Service:
             cmd = endpoint.validate(parsed)
         elif endpoint.validate_query is not None:
             cmd = endpoint.validate_query(req.query)
+        elif endpoint.validate_form is not None:
+            cmd = endpoint.validate_form(req.body)
         if endpoint.keyed:
             key = schema.validate_idempotency_key(req.idempotency_key)
             request_id = "%s /%s" % (req.method, "/".join(segments))
@@ -232,6 +238,9 @@ class Service:
             Endpoint("GET", ("exposures",), frozenset({TEAM, OPS}), none, self._list_exposures,
                      validate_query=schema.exposure_query),
             Endpoint("GET", ("summary",), frozenset({OPS}), none, self._summary),
+            Endpoint("GET", ("dashboard",), None, none, self._dashboard_page),
+            Endpoint("POST", ("dashboard",), None, none, self._dashboard,
+                     validate_form=schema.dashboard_form),
         ]
 
     @staticmethod
@@ -353,6 +362,31 @@ class Service:
         return Response(200, {"exposures": page, "has_more": has_more})
 
     def _summary(self, _caller: str, _entity: Any, _cmd: Any) -> Response:
+        return Response(200, self._summary_now())
+
+    def _summary_now(self) -> dict:
+        """The summary of the fleet, kept until the next change of state (ADR-10)."""
         if self._summary_cache is None:
             self._summary_cache = exposures.summary(self.state)
-        return Response(200, self._summary_cache)
+        return self._summary_cache
+
+    @staticmethod
+    def _html(page: str) -> Response:
+        return Response(200, None, page=page, headers=dashboard.HEADERS)
+
+    def _dashboard_page(self, _caller: str, _entity: Any, _cmd: Any) -> Response:
+        """GET /dashboard: the closed page, for anyone (ADR-17)."""
+        return self._html(dashboard.closed_page())
+
+    def _dashboard(self, _caller: str, _entity: Any, cmd: schema.DashboardCmd) -> Response:
+        """POST /dashboard: the page the form asks for.  The fleet is read only when the token
+        read for this request is the ops token."""
+        state = self.state
+        ops = state.caller_token.get(OPS)
+        outcome = dashboard.decide(cmd, lambda token: ops is not None and token == ops)
+        fleet = None
+        if outcome.show == dashboard.FLEET:
+            rows, more = exposures.listing(state, state.sorted_deployment_ids, dashboard.MAX_ROWS, None,
+                                           cmd.ecosystem or None)
+            fleet = (self._summary_now(), rows, more)
+        return self._html(dashboard.render(cmd.token, cmd.ecosystem, outcome, fleet))

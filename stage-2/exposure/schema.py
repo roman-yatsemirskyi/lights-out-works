@@ -9,7 +9,7 @@ import json
 import re
 from dataclasses import dataclass
 from typing import Any, NoReturn, Optional
-from urllib.parse import unquote
+from urllib.parse import parse_qsl, unquote
 
 from .errors import validation_failed
 from .grammar import (DEFAULT_ECOSYSTEM, PackageKey, is_criticality, is_day, is_ecosystem, is_id, is_int,
@@ -404,6 +404,47 @@ def exposure_query(raw: str) -> ExposureQuery:
     if ecosystem is not None and not is_ecosystem(ecosystem):
         raise validation_failed("ecosystem must be plain, wren, heron or crane")
     return ExposureQuery(limit, after, deployment_id, ecosystem)
+
+
+@dataclass(frozen=True)
+class DashboardCmd:
+    """The form of the dashboard page (DESIGN ADR-17), every field as the page sent it."""
+    token: str          # the typed text, not trimmed
+    action: str         # "", "open" or "refresh"
+    ecosystem: str      # "" or an ecosystem
+    last_open: str      # how the last open ended: "", "accepted" or "refused"
+    kept: str           # the trimmed token of that open
+
+
+DASHBOARD_FIELDS = ("token", "action", "ecosystem", "last_open", "kept")
+
+
+def dashboard_form(raw: bytes) -> DashboardCmd:
+    """Validate the body of POST /dashboard: the urlencoded form the page sends.
+
+    The text must be UTF-8, a field the page has may be given once, a field it does not have is
+    ignored, and a missing field counts as empty.  ``ecosystem``, ``action`` and ``last_open``
+    take only the values the page gives them.
+    """
+    try:
+        pairs = parse_qsl(raw.decode("utf-8"), keep_blank_values=True, errors="strict")
+    except UnicodeDecodeError:
+        raise validation_failed("the form is not UTF-8 text") from None
+    values: dict[str, str] = {}
+    for name, value in pairs:
+        if name not in DASHBOARD_FIELDS:
+            continue
+        if name in values:
+            raise validation_failed("a form field may be given once")
+        values[name] = value
+    cmd = DashboardCmd(*(values.get(name, "") for name in DASHBOARD_FIELDS))
+    if cmd.action not in ("", "open", "refresh"):
+        raise validation_failed("action must be open or refresh")
+    if cmd.ecosystem != "" and not is_ecosystem(cmd.ecosystem):
+        raise validation_failed("ecosystem must be empty, plain, wren, heron or crane")
+    if cmd.last_open not in ("", "accepted", "refused"):
+        raise validation_failed("last_open must be empty, accepted or refused")
+    return cmd
 
 
 def token_body(body: Any) -> TokenCmd:

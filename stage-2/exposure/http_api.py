@@ -132,9 +132,16 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------------------------------------------------------------- writing ----
     def _send(self, response: Response, close: bool = False) -> None:
-        payload = b"" if response.body is None else encode(response.body)
+        if response.page is not None:
+            payload = response.page.encode("utf-8")
+        else:
+            payload = b"" if response.body is None else encode(response.body)
         self.send_response(response.status)
-        if response.body is not None:
+        if response.page is not None:
+            for name, value in response.headers:
+                self.send_header(name, value)
+            self.send_header("Content-Length", str(len(payload)))
+        elif response.body is not None:
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(payload)))
         if close:

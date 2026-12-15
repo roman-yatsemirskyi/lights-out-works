@@ -26,6 +26,14 @@ The service loads what is saved before it opens the port, so `GET /health` answe
 
 A package is its ecosystem and its name together. The ecosystems are `plain` (the default when a body leaves `ecosystem` out), `wren`, `heron` and `crane`; each has its own version text and order, and a version text of one ecosystem is refused in another. Every release, advisory, exposure, upgrade and entry of a deployment's `packages` in an answer carries `"ecosystem"` beside `"package"`. `GET /exposures` takes an optional `ecosystem` query parameter.
 
+## Yanks, freezes and plans
+
+The feed yanks a release with `POST /yanks` and a team (for its own deployments) or operations freezes a deployment for a span of days with `POST /freezes`; both take an `Idempotency-Key`. A plan (`POST /plans`, operations) never upgrades to a yanked release and never upgrades a deployment on a day it is frozen. Upgrades of one `wren`, `heron` or `crane` package to the same version share one slot, however many deployments they cover; each upgrade of a `plain` package takes a slot of its own. Yanks and freezes are kept across a restart and are part of an export.
+
+## Dashboard
+
+`GET /dashboard` serves one page for the operations team; it needs no token and loads nothing from another host. Type the ops token and press Open to see the fleet's summary and its first 50 exposures; the ecosystem list narrows the rows, and Refresh reads the fleet again with the token of the last Open. A wrong token shows an error and no part of the fleet. The page is a plain form: it works without its one small script, and the token is never put in an address.
+
 ## Moving a state
 
 `GET /_test/export` returns the whole state as one JSON document (`"version": 2`) and `POST /_test/import` replaces the state with such a document, or with a document exported by the first service (version 1; every package in it becomes `plain`) (answer `204`; a document that was changed, or is incomplete, is refused with `422` and nothing changes). Neither needs a token: like `POST /_test/reset`, they are for tests and for moving a state to another service.
