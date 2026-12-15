@@ -129,16 +129,25 @@ def _token(value: Any) -> str:
 
 
 def parse_document(parsed: Any) -> State:
-    """The state an export document holds; 422 when anything about it is wrong.
+    """The state an import document holds; 422 when anything about it is wrong.
 
     A document of the first service (version 1) is accepted too: its digest is checked on the
     document as received, then its state is turned into a version 2 state, in which every
     package is in ``plain``, no release is yanked and nothing is frozen; the one reader of
     version 2 validates the result.  Stored responses are copied untouched.
     """
+    return _parse(parsed, (VERSION, STAGE_ONE_VERSION))
+
+
+def parse_snapshot(parsed: Any) -> State:
+    """The state a snapshot file holds: a version 2 document only.  A data directory of the
+    first service is not read (ADR-15); its state moves by export and import."""
+    return _parse(parsed, (VERSION,))
+
+
+def _parse(parsed: Any, versions: tuple) -> State:
     doc = _obj(parsed, {"format", "version", "state", "digest"})
-    if doc["format"] != FORMAT or not is_int(doc["version"]) or doc["version"] not in (
-            VERSION, STAGE_ONE_VERSION):
+    if doc["format"] != FORMAT or not is_int(doc["version"]) or doc["version"] not in versions:
         _bad()
     body = doc["state"]
     try:
@@ -253,7 +262,8 @@ def _read_deployments(state: State, entries: Any) -> None:
                              "last_scan_day"))
         deployment_id = entry["deployment_id"]
         if (not is_id(deployment_id) or deployment_id in state.deployments
-                or entry["team_id"] not in state.teams or not is_criticality(entry["criticality"])
+                or not is_id(entry["team_id"]) or entry["team_id"] not in state.teams
+                or not is_criticality(entry["criticality"])
                 or not is_windows(entry["windows"])):
             _bad()
         last = entry["last_scan_day"]
@@ -300,6 +310,8 @@ def _read_advisories(state: State, entries: Any) -> None:
 def _read_exposures(state: State, entries: Any) -> None:
     for entry in _list(entries):
         entry = _obj(entry, ("deployment_id", "advisory_id", "opened_day", "fix_by"))
+        if not is_id(entry["deployment_id"]) or not is_id(entry["advisory_id"]):
+            _bad()
         deployment = state.deployments.get(entry["deployment_id"])
         advisory = state.advisories.get(entry["advisory_id"])
         if deployment is None or advisory is None or not is_day(entry["opened_day"]):
@@ -320,7 +332,7 @@ def _read_freezes(state: State, entries: Any) -> None:
     for entry in _list(entries):
         entry = _obj(entry, ("deployment_id", "from", "until", "day"))
         start, until, day = entry["from"], entry["until"], entry["day"]
-        if (entry["deployment_id"] not in state.deployments
+        if (not is_id(entry["deployment_id"]) or entry["deployment_id"] not in state.deployments
                 or not (is_day(start) and is_day(until) and is_day(day))
                 or not day <= start <= until or day > state.highest_day):
             _bad()
@@ -344,7 +356,8 @@ def _read_plans(state: State, entries: Any) -> None:
         upgrades = []
         for item in _list(entry["upgrades"]):
             item = _obj(item, ("deployment_id", "ecosystem", "package", "version"))
-            if (item["deployment_id"] not in state.deployments or not is_ecosystem(item["ecosystem"])
+            if (not is_id(item["deployment_id"]) or item["deployment_id"] not in state.deployments
+                    or not is_ecosystem(item["ecosystem"])
                     or not is_package_name(item["package"])
                     or parse_version(item["ecosystem"], item["version"]) is None):
                 _bad()
@@ -357,7 +370,7 @@ def _read_stored(state: State, entries: Any) -> None:
         entry = _obj(entry, ("caller", "key", "request_id", "body", "status", "payload"))
         caller, key = entry["caller"], entry["key"]
         status, payload = entry["status"], entry["payload"]
-        if (caller not in state.caller_token or not isinstance(key, str)
+        if (not isinstance(caller, str) or caller not in state.caller_token or not isinstance(key, str)
                 or not 1 <= len(key) <= MAX_KEY_LENGTH or (caller, key) in state.stored
                 or not isinstance(entry["request_id"], str) or not isinstance(entry["body"], str)
                 or not is_int(status) or not 100 <= status <= 599
@@ -454,12 +467,12 @@ class Store:
             os.makedirs(self.directory, exist_ok=True)
             names = os.listdir(self.directory)
             snapshots = sorted(int(m.group(1)) for n in names if (m := _SNAPSHOT_RE.fullmatch(n)))
+            self.generation = snapshots[-1] if snapshots else 0
+            if snapshots:                   # first, so that a directory refused here is left as it was
+                service.state = self._load_snapshot(self.generation)
             for name in names:
                 if name.endswith(".tmp"):
                     os.remove(os.path.join(self.directory, name))      # an unfinished checkpoint
-            self.generation = snapshots[-1] if snapshots else 0
-            if snapshots:
-                service.state = self._load_snapshot(self.generation)
             replayed = self._replay(service, make_request)
             self._remove_older(self.generation, names)
             self._fd = self._open_journal(self.generation)
@@ -483,7 +496,16 @@ class Store:
         with open(path, "rb") as fh:
             raw = fh.read()
         try:
-            return parse_document(schema.parse_json(raw))
+            parsed = schema.parse_json(raw)
+            if (isinstance(parsed, dict) and parsed.get("format") == FORMAT
+                    and is_int(parsed.get("version")) and parsed["version"] == STAGE_ONE_VERSION):
+                raise StorageError(
+                    "the snapshot %s was written by the first service (document version %d), whose "
+                    "data directory this service does not read; export its state there and import "
+                    "it here" % (path, STAGE_ONE_VERSION))
+            return parse_snapshot(parsed)
+        except StorageError:
+            raise
         except Exception as exc:       # ApiError or anything else a damaged file can cause
             raise StorageError("the snapshot %s is damaged" % path) from exc
 
