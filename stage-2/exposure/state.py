@@ -164,6 +164,10 @@ class State:
         if day > self.highest_day:
             self.highest_day = day
 
+    def frozen(self, deployment_id: str, day: int) -> bool:
+        """True when ``day`` lies in the span, ends included, of one of the deployment's freezes."""
+        return any(start <= day <= until for start, until, _day in self.freezes.get(deployment_id, ()))
+
     def is_released(self, package: PackageKey, version: Version) -> bool:
         """True when the package has a release that is the same version as ``version``."""
         return version in self.releases.get(package, ())

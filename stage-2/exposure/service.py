@@ -1,4 +1,4 @@
-"""The request pipeline and the endpoints of stage 1.
+"""The request pipeline and the endpoints of the service.
 
 ``Service.handle`` is the one place where the specification's order of checks lives:
 route, token, permission, ids in the path, body (with the Idempotency-Key header),
@@ -334,7 +334,7 @@ class Service:
         plan = self._installed_plan
         if plan is None or plan.get("day") != cmd.day or plan.get("slots") != cmd.slots:
             plan = {"day": cmd.day, "slots": cmd.slots,
-                    "upgrades": planner.plan(self.state, cmd.day, cmd.slots)}
+                    "upgrades": planner.ACTIVE(self.state, cmd.day, cmd.slots)}
         self.state.plans[cmd.day] = plan
         return Response(201, {"plan": plan}, NOT_STORED, plan)
 
