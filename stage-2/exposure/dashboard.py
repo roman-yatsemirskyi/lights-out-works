@@ -69,7 +69,7 @@ def decide(cmd: DashboardCmd, is_ops: Callable[[str], bool]) -> Outcome:
     """The answer to a form (ADR-17).  The fleet is shown only when the token read for this
     request is the ops token: what the page remembers is sent by the client and proves nothing."""
     if cmd.action == "open":
-        token = cmd.token.strip()
+        token = cmd.token.strip(" \t")                  # as the Authorization header is read (Q13, Q48)
         if is_ops(token):
             return Outcome(FLEET, ACCEPTED, token)
         return Outcome(ERROR, REFUSED, token)
