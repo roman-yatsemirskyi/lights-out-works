@@ -1,7 +1,12 @@
 """Process entry: ``python -m exposure`` serves the API on ``$PORT`` (default 8080).
 
-Exit codes: 0 after SIGTERM or SIGINT; 2 when PORT is not a port number or the port
-cannot be bound.
+The state is kept in ``$DATA_DIR`` (default ``data`` in the working directory): it is read
+before the port is opened, so ``GET /health`` answers only once everything saved is loaded.
+
+Exit codes: 0 after SIGTERM or SIGINT; 1 when a write to the data directory fails while
+serving (the answer to that request is 500, and the next start reads what the disk holds);
+2 when PORT is not a port number or the port cannot be bound; 3 when the data directory
+cannot be used or holds damaged data (nothing is served and nothing is changed).
 """
 from __future__ import annotations
 
@@ -12,8 +17,11 @@ import threading
 from typing import Mapping, Optional
 
 from .http_api import make_server
+from .service import Request, Service
+from .store import StorageError, Store
 
 DEFAULT_PORT = 8080
+DEFAULT_DATA_DIR = "data"
 # Days are accepted up to 4,000 digits; keep the runtime's own limit on converting integers
 # to and from text at its default so that a longer number is refused quickly, never parsed.
 INT_DIGITS_LIMIT = 4300
@@ -32,14 +40,31 @@ def read_port(environ: Mapping[str, str]) -> int:
     return int(text)
 
 
+def read_data_dir(environ: Mapping[str, str]) -> str:
+    """The folder named by ``DATA_DIR``, or ``data`` when it is not set."""
+    return environ.get("DATA_DIR") or DEFAULT_DATA_DIR
+
+
 def main() -> int:
-    """Serve until a termination signal arrives."""
+    """Load the saved state, then serve until a termination signal arrives."""
     sys.set_int_max_str_digits(INT_DIGITS_LIMIT)
     try:
         port = read_port(os.environ)
-        server = make_server(port)
-    except (ValueError, OSError) as exc:
+    except ValueError as exc:
         print("exposure: cannot start: %s" % exc, file=sys.stderr)
+        return 2
+    service = Service()
+    store = Store(read_data_dir(os.environ))
+    try:
+        replayed = store.recover(service, Request)
+    except StorageError as exc:
+        print("exposure: cannot start: %s" % exc, file=sys.stderr)
+        return 3
+    try:
+        server = make_server(port, service, store)
+    except OSError as exc:
+        print("exposure: cannot start: %s" % exc, file=sys.stderr)
+        store.close()
         return 2
 
     def stop(_signum: int, _frame: Optional[object]) -> None:
@@ -48,11 +73,11 @@ def main() -> int:
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
-    print("exposure: serving on port %d" % port, flush=True)
+    print("exposure: serving on port %d (%d journal entries replayed)" % (port, replayed), flush=True)
     try:
         server.serve_forever()
     finally:
-        server.server_close()
+        server.server_close()       # every answered request is already on disk: nothing to flush
     return 0
 
 

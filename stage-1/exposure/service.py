@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Optional
 from urllib.parse import unquote
 
-from . import exposures, planner, schema
+from . import exposures, planner, schema, store
 from .errors import ApiError, conflict, forbidden, not_found, unauthenticated
 from .state import (Advisory, Deployment, FEED, OPS, SCANNER, State, StoredResponse, TEAM_PREFIX,
                     team_caller)
@@ -34,11 +34,18 @@ class Request:
     query: str = ""                        # the raw query string, without the "?"
 
 
+NOT_STORED = ""
+JOURNAL = "journal"       # the request changed the state: append it to the journal
+SNAPSHOT = "snapshot"     # the request replaced the state: write it as a new snapshot
+
+
 @dataclass(frozen=True)
 class Response:
-    """An answer: the status and the JSON object to send (None: no body)."""
+    """An answer: the status, the JSON object to send (None: no body), and how the change
+    that came with it must be made durable before the answer leaves (``persist``)."""
     status: int
     body: Optional[dict]
+    persist: str = NOT_STORED
 
 
 @dataclass(frozen=True)
@@ -110,7 +117,7 @@ class Service:
             request_id, schema.canonical(parsed), response.status, response.body)
         if response.status in (200, 201):
             state.raise_day(cmd.day)
-        return response
+        return Response(response.status, response.body, JOURNAL)
 
     def _route(self, method: str, segments: list[str]) -> Optional[tuple[Endpoint, tuple[str, ...]]]:
         for endpoint in self._routes:
@@ -169,6 +176,9 @@ class Service:
         return [
             Endpoint("GET", ("health",), None, none, self._health),
             Endpoint("POST", ("_test", "reset"), None, none, self._reset, validate=schema.reset_body),
+            Endpoint("GET", ("_test", "export"), None, none, self._export),
+            Endpoint("POST", ("_test", "import"), None, none, self._import,
+                     validate=store.parse_document),
             Endpoint("POST", ("tokens",), frozenset({OPS}), none, self._give_token,
                      validate=schema.token_body, keyed=True),
             Endpoint("POST", ("releases",), frozenset({FEED}), none, self._release,
@@ -199,7 +209,14 @@ class Service:
 
     def _reset(self, _caller: str, _entity: Any, cmd: schema.ResetCmd) -> Response:
         self.state = State.from_reset(cmd)
-        return Response(204, None)
+        return Response(204, None, SNAPSHOT)
+
+    def _export(self, _caller: str, _entity: Any, _cmd: Any) -> Response:
+        return Response(200, store.document(self.state))
+
+    def _import(self, _caller: str, _entity: Any, state: State) -> Response:
+        self.state = state
+        return Response(204, None, SNAPSHOT)
 
     def _give_token(self, _caller: str, _entity: Any, cmd: schema.TokenCmd) -> Response:
         state = self.state

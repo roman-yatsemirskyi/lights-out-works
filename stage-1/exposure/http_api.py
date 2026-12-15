@@ -8,6 +8,7 @@ chunk) is answered ``422 validation_failed`` and the connection is closed afterw
 from __future__ import annotations
 
 import json
+import os
 import re
 import socket
 import sys
@@ -17,9 +18,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Optional
 
 from .errors import ApiError, validation_failed
-from .service import Request, Response, Service
+from .service import Request, Response, SNAPSHOT, Service
+from .store import StorageError, Store
 
 MAX_BODY = 1024 * 1024            # every request body, decoded size
+MAX_IMPORT_BODY = 64 * 1024 * 1024   # the body of POST /_test/import: a whole exported state
+IMPORT_PATH = "/_test/import"
+STORAGE_EXIT = 1                  # the process exit code after a failed write to the data directory
 MAX_LINE = 8192                   # a chunk-size line or a trailer line
 MAX_TRAILERS = 100
 DRAIN_LIMIT = 4 * 1024 * 1024     # unread input discarded after a refusal, so the answer arrives
@@ -85,7 +90,7 @@ class Handler(BaseHTTPRequestHandler):
             raise _FramingError("a chunked body line is too long or not terminated by CRLF")
         return line[:-2]
 
-    def _read_chunked(self) -> bytes:
+    def _read_chunked(self, limit: int) -> bytes:
         chunks: list[bytes] = []
         total = 0
         while True:
@@ -96,8 +101,8 @@ class Handler(BaseHTTPRequestHandler):
             if size == 0:
                 break
             total += size
-            if total > MAX_BODY:
-                raise _FramingError("the body is larger than 1 MiB")
+            if total > limit:
+                raise _FramingError("the body is larger than %d bytes" % limit)
             chunks.append(self._read_exact(size))
             if self._read_exact(2) != b"\r\n":
                 raise _FramingError("a chunk is not followed by CRLF")
@@ -106,8 +111,8 @@ class Handler(BaseHTTPRequestHandler):
                 return b"".join(chunks)
         raise _FramingError("too many trailer fields")
 
-    def _read_body(self) -> bytes:
-        """The request body, framed by Content-Length or chunked coding."""
+    def _read_body(self, limit: int) -> bytes:
+        """The request body (at most ``limit`` bytes), framed by Content-Length or chunked coding."""
         lengths = self.headers.get_all("Content-Length") or []
         codings = self.headers.get_all("Transfer-Encoding") or []
         if lengths and codings:
@@ -115,14 +120,14 @@ class Handler(BaseHTTPRequestHandler):
         if codings:
             if len(codings) != 1 or codings[0].strip().lower() != "chunked":
                 raise _FramingError("only the chunked transfer coding is supported")
-            return self._read_chunked()
+            return self._read_chunked(limit)
         if not lengths:
             return b""
         if len(lengths) != 1 or _LENGTH_RE.fullmatch(lengths[0].strip(" \t")) is None:
             raise _FramingError("Content-Length is not a number")
         size = int(lengths[0])
-        if size > MAX_BODY:
-            raise _FramingError("the body is larger than 1 MiB")
+        if size > limit:
+            raise _FramingError("the body is larger than %d bytes" % limit)
         return self._read_exact(size)
 
     # ---------------------------------------------------------------- writing ----
@@ -185,16 +190,31 @@ class Handler(BaseHTTPRequestHandler):
         path, _, rest = target.partition("?")
         return path.partition("#")[0], rest.partition("#")[0]
 
-    def _serve(self) -> None:
+    def _die(self) -> None:
+        """The disk failed: tell the client, then stop at once.
+
+        The state in memory has changed but the change is not on disk, so no other request may
+        be answered from it; a restart reads what the disk holds.
+        """
         try:
-            body = self._read_body()
+            self._send(Response(500, {"error": {"code": "internal_error", "message": "storage failure"}}),
+                       close=True)
+            self.wfile.flush()
+        except OSError:
+            pass
+        os._exit(STORAGE_EXIT)
+
+    def _serve(self) -> None:
+        path, query = self._target()
+        limit = MAX_IMPORT_BODY if (self.command == "POST" and path == IMPORT_PATH) else MAX_BODY
+        try:
+            body = self._read_body(limit)
         except _FramingError as exc:
             self._refuse_and_close(validation_failed(str(exc)))
             return
         except _Truncated:
             self.close_connection = True
             return
-        path, query = self._target()
         request = Request(
             self.command, path,
             tuple(_header_text(v) for v in self.headers.get_all("Authorization") or ()),
@@ -205,6 +225,15 @@ class Handler(BaseHTTPRequestHandler):
         try:
             with server.lock:
                 response = server.service.handle(request)
+                if response.persist and server.store is not None:
+                    try:
+                        if response.persist == SNAPSHOT:
+                            server.store.checkpoint(server.service.state)
+                        else:
+                            server.store.append(request)
+                    except StorageError as exc:
+                        print("exposure: %s" % exc, file=sys.stderr, flush=True)
+                        self._die()
         except Exception:                                 # a defect: never leak details
             traceback.print_exc(file=sys.stderr)
             response = Response(500, {"error": {"code": "internal_error", "message": "internal error"}})
@@ -220,12 +249,14 @@ class ExposureServer(ThreadingHTTPServer):
     request_queue_size = 128
     allow_reuse_address = sys.platform != "win32"   # on Windows it would allow stealing the port
 
-    def __init__(self, address: tuple[str, int], service: Service) -> None:
+    def __init__(self, address: tuple[str, int], service: Service, store: Optional[Store] = None) -> None:
         self.service = service
+        self.store = store          # None: nothing is kept on disk
         self.lock = threading.Lock()
         super().__init__(address, Handler)
 
 
-def make_server(port: int, service: Optional[Service] = None, host: str = "0.0.0.0") -> ExposureServer:
+def make_server(port: int, service: Optional[Service] = None, store: Optional[Store] = None,
+                host: str = "0.0.0.0") -> ExposureServer:
     """Bind the server to ``host:port`` (not yet serving)."""
-    return ExposureServer((host, port), service or Service())
+    return ExposureServer((host, port), service or Service(), store)
