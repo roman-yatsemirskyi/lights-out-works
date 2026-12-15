@@ -1,6 +1,6 @@
 """Process entry: ``python -m exposure`` serves the API on ``$PORT`` (default 8080).
 
-The state is kept in ``$DATA_DIR`` (default ``data`` in the working directory): it is read
+The state is kept in ``$DATA_DIR`` (default ``exposure-data`` in the working directory): it is read
 before the port is opened, so ``GET /health`` answers only once everything saved is loaded.
 Every answered change is in the operating system before its answer is sent, and reaches the
 disk within about 50 ms and at a clean shutdown.
@@ -23,7 +23,7 @@ from .service import Request, Service
 from .store import STORAGE_EXIT, StorageError, Store
 
 DEFAULT_PORT = 8080
-DEFAULT_DATA_DIR = "data"
+DEFAULT_DATA_DIR = "exposure-data"
 # Days are accepted up to 4,000 digits; keep the runtime's own limit on converting integers
 # to and from text at its default so that a longer number is refused quickly, never parsed.
 INT_DIGITS_LIMIT = 4300
@@ -47,7 +47,7 @@ def read_port(environ: Mapping[str, str]) -> int:
 
 
 def read_data_dir(environ: Mapping[str, str]) -> str:
-    """The folder named by ``DATA_DIR``, or ``data`` when it is not set."""
+    """The folder named by ``DATA_DIR``, or ``exposure-data`` when it is not set."""
     return environ.get("DATA_DIR") or DEFAULT_DATA_DIR
 
 

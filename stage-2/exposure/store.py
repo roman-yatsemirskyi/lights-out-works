@@ -34,13 +34,13 @@ from typing import Any, Iterable, Optional
 
 from . import exposures, schema
 from .errors import validation_failed
-from .grammar import (is_criticality, is_day, is_id, is_int, is_package_name, is_windows,
-                      parse_version, version_text)
-from .state import (Advisory, Deployment, Exposure, FEED, OPS, SCANNER, State, StoredResponse,
-                    team_caller)
+from .grammar import (is_criticality, is_day, is_ecosystem, is_id, is_int, is_package_name,
+                      is_windows, parse_version)
+from .state import (Advisory, Deployment, Exposure, FEED, OPS, Running, SCANNER, State,
+                    StoredResponse, team_caller)
 
 FORMAT = "exposure-state"
-VERSION = 1
+VERSION = 2
 MAX_KEY_LENGTH = schema.MAX_KEY_LENGTH
 SYNC_INTERVAL = 0.05              # seconds between flushes of the journal to the disk
 STORAGE_EXIT = 1                  # the process exit code after a failed write to the data directory
@@ -64,8 +64,8 @@ def to_doc(state: State) -> dict:
             "team_id": deployment.team_id,
             "criticality": deployment.criticality,
             "windows": list(deployment.windows),
-            "running": [{"package": p, "version": version_text(deployment.running[p])}
-                        for p in sorted(deployment.running)],
+            "running": [{"ecosystem": e, "package": p, "version": deployment.running[(e, p)].text}
+                        for e, p in sorted(deployment.running)],
             "last_scan_day": deployment.last_scan_day,
         })
     return {
@@ -73,8 +73,9 @@ def to_doc(state: State) -> dict:
         "callers": [{"caller": c, "token": t} for c, t in sorted(state.caller_token.items())],
         "tokens_ever": sorted(state.tokens_ever),
         "deployments": deployments,
-        "releases": [{"package": p, "version": v, "day": day}
-                     for (p, v), day in sorted(state.releases.items())],
+        "releases": [{"ecosystem": e, "package": p, "version": r.text, "day": r.day}
+                     for (e, p), by_version in sorted(state.releases.items())
+                     for _version, r in sorted(by_version.items())],
         "advisories": [a.record() for a in state.advisories.values()],
         "exposures": [
             {"deployment_id": d, "advisory_id": a,
@@ -183,11 +184,14 @@ def _read_teams_and_tokens(state: State, body: dict) -> None:
 
 def _read_releases(state: State, entries: Any) -> None:
     for entry in _list(entries):
-        entry = _obj(entry, ("package", "version", "day"))
-        version = parse_version(entry["version"])
-        if not is_package_name(entry["package"]) or version is None or not is_day(entry["day"]):
+        entry = _obj(entry, ("ecosystem", "package", "version", "day"))
+        if not is_ecosystem(entry["ecosystem"]) or not is_package_name(entry["package"]):
             _bad()
-        if not state.add_release(entry["package"], version, entry["day"]):
+        version = parse_version(entry["ecosystem"], entry["version"])
+        if version is None or not is_day(entry["day"]):
+            _bad()
+        if not state.add_release((entry["ecosystem"], entry["package"]), entry["version"], version,
+                                 entry["day"]):
             _bad()
 
 
@@ -207,13 +211,14 @@ def _read_deployments(state: State, entries: Any) -> None:
                                 list(entry["windows"]))
         running = {}
         for item in _list(entry["running"]):
-            item = _obj(item, ("package", "version"))
-            version = parse_version(item["version"])
-            if (not is_package_name(item["package"]) or version is None
-                    or item["package"] in running
-                    or (item["package"], version_text(version)) not in state.releases):
+            item = _obj(item, ("ecosystem", "package", "version"))
+            if not is_ecosystem(item["ecosystem"]) or not is_package_name(item["package"]):
                 _bad()
-            running[item["package"]] = version
+            package = (item["ecosystem"], item["package"])
+            version = parse_version(item["ecosystem"], item["version"])
+            if version is None or package in running or not state.is_released(package, version):
+                _bad()
+            running[package] = Running(item["version"], version)
         if running and last is None:
             _bad()
         state.deployments[deployment_id] = deployment
@@ -225,10 +230,11 @@ def _read_deployments(state: State, entries: Any) -> None:
 
 def _read_advisories(state: State, entries: Any) -> None:
     for entry in _list(entries):
-        entry = _obj(entry, ("advisory_id", "package", "ranges", "severity", "likelihood",
-                             "published_day", "exploited_day"))
+        entry = _obj(entry, ("advisory_id", "ecosystem", "package", "ranges", "severity",
+                             "likelihood", "published_day", "exploited_day"))
         command = schema.advisory_body({
-            "advisory_id": entry["advisory_id"], "package": entry["package"],
+            "advisory_id": entry["advisory_id"], "ecosystem": entry["ecosystem"],
+            "package": entry["package"],
             "ranges": entry["ranges"], "severity": entry["severity"],
             "likelihood": entry["likelihood"], "day": entry["published_day"]})
         exploited = entry["exploited_day"]
@@ -252,8 +258,8 @@ def _read_exposures(state: State, entries: Any) -> None:
             _bad()
         opened[advisory.advisory_id] = Exposure(entry["opened_day"], entry["fix_by"])
     for deployment_id, deployment in state.deployments.items():     # exactly what holds is open
-        holding = {a.advisory_id for p, v in deployment.running.items()
-                   for a in state.advisories_by_package.get(p, ()) if a.covers(v)}
+        holding = {a.advisory_id for p, running in deployment.running.items()
+                   for a in state.advisories_by_package.get(p, ()) if a.covers(running.key)}
         if holding != set(state.open_exposures.get(deployment_id, ())):
             _bad()
 
@@ -266,9 +272,10 @@ def _read_plans(state: State, entries: Any) -> None:
             _bad()
         upgrades = []
         for item in _list(entry["upgrades"]):
-            item = _obj(item, ("deployment_id", "package", "version"))
-            if (item["deployment_id"] not in state.deployments or not is_package_name(item["package"])
-                    or parse_version(item["version"]) is None):
+            item = _obj(item, ("deployment_id", "ecosystem", "package", "version"))
+            if (item["deployment_id"] not in state.deployments or not is_ecosystem(item["ecosystem"])
+                    or not is_package_name(item["package"])
+                    or parse_version(item["ecosystem"], item["version"]) is None):
                 _bad()
             upgrades.append(dict(item))
         state.plans[day] = {"day": day, "slots": slots, "upgrades": upgrades}

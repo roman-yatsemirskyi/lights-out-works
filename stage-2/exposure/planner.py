@@ -19,15 +19,16 @@ from bisect import bisect_left, bisect_right
 from typing import Optional
 
 from .exposures import weight
-from .grammar import Version, version_text
+from .grammar import PackageKey, Version
 from .state import Advisory, Deployment, State
 
 
 def closing_version(state: State, deployment: Deployment, advisory: Advisory) -> Optional[Version]:
-    """The oldest released version newer than the one ``deployment`` runs that is outside every
-    range of ``advisory``; None when there is none."""
-    released = state.versions_by_package.get(advisory.package, [])
-    running = deployment.running[advisory.package]
+    """The key of the oldest released version newer than the one ``deployment`` runs that is
+    outside every range of ``advisory``; None when there is none.  A version written another
+    way is the same version, not a newer one."""
+    released = state.versions_by_package.get(advisory.package_key, [])
+    running = deployment.running[advisory.package_key].key
     for version in released[bisect_right(released, running):]:
         if not advisory.covers(version):
             return version
@@ -67,7 +68,7 @@ def _exposed_cost(advisory: Advisory, fix_by: int, day: int, horizon: int) -> in
 class _PackageView:
     """What one plan needs to know about a package, worked out once (R2.1)."""
 
-    def __init__(self, state: State, package: str) -> None:
+    def __init__(self, state: State, package: PackageKey) -> None:
         self.versions = state.versions_by_package.get(package, [])
         self.advisories = state.advisories_by_package.get(package, [])
         # bit i of covers[id] is set when the advisory's ranges hold the i-th released version
@@ -117,6 +118,17 @@ def _best_target(view: _PackageView, running: int, exposed: tuple[tuple[str, int
     return best
 
 
+def _upgrade(state: State, deployment_id: str, package: PackageKey, version: Version) -> dict:
+    """One upgrade of a plan; its version is written as it was released."""
+    return {"deployment_id": deployment_id, "ecosystem": package[0], "package": package[1],
+            "version": state.releases[package][version].text}
+
+
+def _upgrade_order(upgrade: dict) -> tuple[str, str, str]:
+    """Upgrades are sorted by deployment id, then ecosystem, then package."""
+    return upgrade["deployment_id"], upgrade["ecosystem"], upgrade["package"]
+
+
 def plan(state: State, day: int, slots: int) -> list[dict]:
     """The upgrades of the plan for ``day`` (specification section 14 leaves the policy open).
 
@@ -126,7 +138,7 @@ def plan(state: State, day: int, slots: int) -> list[dict]:
     that value (times the deployment's criticality), then deployment id, then package, and
     the first ``slots`` are taken.  Every candidate is taken when there are at most
     ``slots`` of them, so the plan has fewer upgrades only when the candidates ended.
-    Sorted by (deployment id, package).
+    Sorted by (deployment id, ecosystem, package).
     """
     views: dict[str, _PackageView] = {}
     memo: dict[tuple, Optional[tuple[int, int]]] = {}
@@ -137,15 +149,15 @@ def plan(state: State, day: int, slots: int) -> list[dict]:
         if today not in deployment.windows or not open_for:
             continue
         horizon = _horizon(frozenset(deployment.windows), day)
-        by_package: dict[str, list[tuple[str, int]]] = {}
+        by_package: dict[PackageKey, list[tuple[str, int]]] = {}
         for advisory_id, exposure in open_for.items():
-            by_package.setdefault(state.advisories[advisory_id].package, []).append(
+            by_package.setdefault(state.advisories[advisory_id].package_key, []).append(
                 (advisory_id, exposure.fix_by))
         for package, exposed in by_package.items():
             view = views.get(package)
             if view is None:
                 view = views[package] = _PackageView(state, package)
-            running = bisect_left(view.versions, deployment.running[package])
+            running = bisect_left(view.versions, deployment.running[package].key)
             signature = tuple(sorted(exposed))
             key = (package, running, horizon, signature)
             if key not in memo:
@@ -157,13 +169,13 @@ def plan(state: State, day: int, slots: int) -> list[dict]:
                                view.versions[index]))
     ranked.sort(key=lambda item: item[:3])
     return sorted(
-        ({"deployment_id": deployment_id, "package": package, "version": version_text(version)}
+        (_upgrade(state, deployment_id, package, version)
          for _value, deployment_id, package, version in ranked[:slots]),
-        key=lambda upgrade: (upgrade["deployment_id"], upgrade["package"]))
+        key=_upgrade_order)
 
 
 def starting_policy(state: State, day: int, slots: int) -> list[dict]:
-    """The upgrades of the plan for ``day``, sorted by (deployment id, package)."""
+    """The upgrades of the plan for ``day``, sorted by (deployment id, ecosystem, package)."""
     window = day % 7
     ranked = []
     for deployment_id, exposures in state.open_exposures.items():
@@ -175,12 +187,12 @@ def starting_policy(state: State, day: int, slots: int) -> list[dict]:
             target = closing_version(state, deployment, advisory)
             if target is not None:
                 ranked.append((-weight(deployment.criticality, advisory, exposure, day),
-                               deployment_id, advisory_id, advisory.package, target))
+                               deployment_id, advisory_id, advisory.package_key, target))
     ranked.sort(key=lambda item: item[:3])
-    chosen: dict[tuple[str, str], Version] = {}
+    chosen: dict[tuple[str, PackageKey], Version] = {}
     for _negative_weight, deployment_id, _advisory_id, package, target in ranked:
         if len(chosen) >= slots:
             break
         chosen.setdefault((deployment_id, package), target)
-    return [{"deployment_id": deployment_id, "package": package, "version": version_text(version)}
-            for (deployment_id, package), version in sorted(chosen.items())]
+    return sorted((_upgrade(state, deployment_id, package, version)
+                   for (deployment_id, package), version in chosen.items()), key=_upgrade_order)

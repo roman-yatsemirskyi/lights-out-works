@@ -16,8 +16,8 @@ from urllib.parse import unquote
 
 from . import exposures, planner, schema, store
 from .errors import ApiError, conflict, forbidden, not_found, unauthenticated
-from .state import (Advisory, Deployment, FEED, OPS, SCANNER, State, StoredResponse, TEAM_PREFIX,
-                    team_caller)
+from .state import (Advisory, Deployment, FEED, OPS, Running, SCANNER, State, StoredResponse,
+                    TEAM_PREFIX, team_caller)
 
 TEAM = "team"
 _AUTH_RE = re.compile(r"([!-~]+)[ \t]+(.*?)[ \t]*", re.DOTALL)
@@ -258,9 +258,10 @@ class Service:
         return Response(200, {"token": {"role": cmd.role, "day": cmd.day}})
 
     def _release(self, _caller: str, _entity: Any, cmd: schema.ReleaseCmd) -> Response:
-        if not self.state.add_release(cmd.package, cmd.version_key, cmd.day):
+        if not self.state.add_release((cmd.ecosystem, cmd.package), cmd.version, cmd.version_key, cmd.day):
             raise conflict("already_released", "that package and version are already released")
-        return Response(201, {"release": {"package": cmd.package, "version": cmd.version, "day": cmd.day}})
+        return Response(201, {"release": {"ecosystem": cmd.ecosystem, "package": cmd.package,
+                                          "version": cmd.version, "day": cmd.day}})
 
     def _publish_advisory(self, _caller: str, _entity: Any, cmd: schema.AdvisoryCmd) -> Response:
         advisories = self.state.advisories
@@ -287,12 +288,12 @@ class Service:
         return Response(200, {"deployment": deployment.record()})
 
     def _scan(self, _caller: str, deployment: Deployment, cmd: schema.ScanCmd) -> Response:
-        released = self.state.releases
-        if any((package, version) not in released for package, version, _key in cmd.packages):
+        state = self.state
+        if any(not state.is_released(package, key) for package, _text, key in cmd.packages):
             raise conflict("unknown_release", "a listed package and version have not been released")
-        running = {package: key for package, _version, key in cmd.packages}
-        self.state.set_running(deployment, running, cmd.day)
-        exposures.sync_deployment(self.state, deployment, cmd.day)
+        running = {package: Running(text, key) for package, text, key in cmd.packages}
+        state.set_running(deployment, running, cmd.day)
+        exposures.sync_deployment(state, deployment, cmd.day)
         return Response(200, {"deployment": deployment.record()})
 
     @staticmethod
@@ -324,7 +325,7 @@ class Service:
         else:
             deployment_ids = [d for d in state.sorted_deployment_ids
                               if team is None or state.deployments[d].team_id == team]
-        page, has_more = exposures.listing(state, deployment_ids, query.limit, query.after)
+        page, has_more = exposures.listing(state, deployment_ids, query.limit, query.after, query.ecosystem)
         return Response(200, {"exposures": page, "has_more": has_more})
 
     def _summary(self, _caller: str, _entity: Any, _cmd: Any) -> Response:

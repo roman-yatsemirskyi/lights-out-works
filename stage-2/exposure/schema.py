@@ -12,8 +12,8 @@ from typing import Any, NoReturn, Optional
 from urllib.parse import unquote
 
 from .errors import validation_failed
-from .grammar import (is_criticality, is_day, is_id, is_int, is_package_name,
-                      is_windows, parse_version, Version)
+from .grammar import (DEFAULT_ECOSYSTEM, PackageKey, is_criticality, is_day, is_ecosystem, is_id, is_int,
+                      is_package_name, is_windows, parse_version, Version)
 
 MAX_RANGES = 10
 MAX_KEY_LENGTH = 200
@@ -22,6 +22,7 @@ MAX_KEY_LENGTH = 200
 # ---------------------------------------------------------------- commands ----
 @dataclass(frozen=True)
 class ReleaseCmd:
+    ecosystem: str
     package: str
     version: str
     version_key: Version
@@ -39,6 +40,7 @@ class RangeCmd:
 @dataclass(frozen=True)
 class AdvisoryCmd:
     advisory_id: str
+    ecosystem: str
     package: str
     ranges: tuple[RangeCmd, ...]
     severity: int
@@ -53,9 +55,10 @@ class ExploitedCmd:
 
 @dataclass(frozen=True)
 class ScanCmd:
-    """A scan: the day and every (package, version text, version) the deployment runs."""
+    """A scan: the day and every (package, version text, version key) the deployment runs,
+    in order of ecosystem, then package name."""
     day: int
-    packages: tuple[tuple[str, str, Version], ...]
+    packages: tuple[tuple[PackageKey, str, Version], ...]
 
 
 @dataclass(frozen=True)
@@ -70,6 +73,7 @@ class ExposureQuery:
     limit: int
     after: Optional[tuple[str, str]]
     deployment_id: Optional[str]
+    ecosystem: Optional[str]
 
 
 @dataclass(frozen=True)
@@ -187,10 +191,19 @@ def _package(value: Any) -> str:
     return value
 
 
-def _version(value: Any) -> tuple[str, Version]:
-    key = parse_version(value)
+def _ecosystem(obj: dict) -> str:
+    """The ecosystem a body names; a body that leaves it out names ``plain``."""
+    if "ecosystem" not in obj:
+        return DEFAULT_ECOSYSTEM
+    if not is_ecosystem(obj["ecosystem"]):
+        raise validation_failed("ecosystem must be plain, wren, heron or crane")
+    return obj["ecosystem"]
+
+
+def _version(ecosystem: str, value: Any) -> tuple[str, Version]:
+    key = parse_version(ecosystem, value)
     if key is None:
-        raise validation_failed("a version must be MAJOR.MINOR.PATCH")
+        raise validation_failed("a version must be a version of its ecosystem, of at most 64 characters")
     return value, key
 
 
@@ -207,17 +220,18 @@ def validate_idempotency_key(values: tuple[str, ...]) -> str:
 
 def release_body(body: Any) -> ReleaseCmd:
     """Validate the body of POST /releases."""
-    obj = _object(body, {"package", "version", "day"})
+    obj = _object(body, {"package", "version", "day"}, frozenset({"ecosystem"}))
+    ecosystem = _ecosystem(obj)
     package = _package(obj["package"])
-    version, key = _version(obj["version"])
-    return ReleaseCmd(package, version, key, _day(obj["day"]))
+    version, key = _version(ecosystem, obj["version"])
+    return ReleaseCmd(ecosystem, package, version, key, _day(obj["day"]))
 
 
-def _range(value: Any) -> RangeCmd:
+def _range(value: Any, ecosystem: str) -> RangeCmd:
     obj = _object(value, {"introduced", "fixed"})
     ends: list[Optional[tuple[str, Version]]] = []
     for name in ("introduced", "fixed"):
-        ends.append(None if obj[name] is None else _version(obj[name]))
+        ends.append(None if obj[name] is None else _version(ecosystem, obj[name]))
     introduced, fixed = ends
     if introduced is not None and fixed is not None and not introduced[1] < fixed[1]:
         raise validation_failed("introduced must be older than fixed")
@@ -227,19 +241,21 @@ def _range(value: Any) -> RangeCmd:
 
 def advisory_body(body: Any) -> AdvisoryCmd:
     """Validate the body of POST /advisories."""
-    obj = _object(body, {"advisory_id", "package", "ranges", "severity", "likelihood", "day"})
+    obj = _object(body, {"advisory_id", "package", "ranges", "severity", "likelihood", "day"},
+                  frozenset({"ecosystem"}))
+    ecosystem = _ecosystem(obj)
     advisory_id = _id(obj["advisory_id"], "advisory_id")
     package = _package(obj["package"])
     ranges = obj["ranges"]
     if not isinstance(ranges, list) or not 1 <= len(ranges) <= MAX_RANGES:
         raise validation_failed("ranges must be a list of 1 to 10 ranges")
-    parsed = tuple(_range(r) for r in ranges)
+    parsed = tuple(_range(r, ecosystem) for r in ranges)
     severity, likelihood = obj["severity"], obj["likelihood"]
     if not is_int(severity) or not 0 <= severity <= 100:
         raise validation_failed("severity must be an integer from 0 to 100")
     if not is_int(likelihood) or not 0 <= likelihood <= 1000:
         raise validation_failed("likelihood must be an integer from 0 to 1000")
-    return AdvisoryCmd(advisory_id, package, parsed, severity, likelihood, _day(obj["day"]))
+    return AdvisoryCmd(advisory_id, ecosystem, package, parsed, severity, likelihood, _day(obj["day"]))
 
 
 def exploited_body(body: Any) -> ExploitedCmd:
@@ -260,20 +276,25 @@ def plan_body(body: Any) -> PlanCmd:
 
 
 def scan_body(body: Any) -> ScanCmd:
-    """Validate the body of POST /deployments/{id}/scans: a package may be listed once."""
+    """Validate the body of POST /deployments/{id}/scans.
+
+    A package (its ecosystem and its name together) may be listed once, however its version
+    is written; the entries are returned in order of ecosystem, then package name.
+    """
     obj = _object(body, {"day", "packages"})
     day = _day(obj["day"])
     if not isinstance(obj["packages"], list):
         raise validation_failed("packages must be a list")
-    seen: dict[str, tuple[str, str, Version]] = {}
+    seen: dict[PackageKey, tuple[PackageKey, str, Version]] = {}
     for entry in obj["packages"]:
-        item = _object(entry, {"package", "version"})
+        item = _object(entry, {"package", "version"}, frozenset({"ecosystem"}))
+        ecosystem = _ecosystem(item)
         package = _package(item["package"])
-        version, key = _version(item["version"])
-        if package in seen:
+        version, key = _version(ecosystem, item["version"])
+        if (ecosystem, package) in seen:
             raise validation_failed("a package may be listed once")
-        seen[package] = (package, version, key)
-    return ScanCmd(day, tuple(seen.values()))
+        seen[(ecosystem, package)] = ((ecosystem, package), version, key)
+    return ScanCmd(day, tuple(seen[name] for name in sorted(seen)))
 
 
 def change_body(body: Any) -> ChangeCmd:
@@ -323,7 +344,7 @@ def exposure_query(raw: str) -> ExposureQuery:
             continue
         name, _, value = part.partition("=")
         name = unquote(name, errors="replace")
-        if name not in ("limit", "after", "deployment_id"):
+        if name not in ("limit", "after", "deployment_id", "ecosystem"):
             continue
         if name in values:
             raise validation_failed("a query parameter may be given once")
@@ -340,7 +361,10 @@ def exposure_query(raw: str) -> ExposureQuery:
     deployment_id = values.get("deployment_id")
     if deployment_id is not None and not is_id(deployment_id):
         raise validation_failed("deployment_id must be a deployment id")
-    return ExposureQuery(limit, after, deployment_id)
+    ecosystem = values.get("ecosystem")
+    if ecosystem is not None and not is_ecosystem(ecosystem):
+        raise validation_failed("ecosystem must be plain, wren, heron or crane")
+    return ExposureQuery(limit, after, deployment_id, ecosystem)
 
 
 def token_body(body: Any) -> TokenCmd:

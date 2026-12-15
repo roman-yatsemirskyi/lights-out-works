@@ -3,9 +3,9 @@ from __future__ import annotations
 
 from bisect import insort
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import NamedTuple, Optional
 
-from .grammar import Version, in_range, version_text
+from .grammar import PackageKey, Version, in_range
 from .schema import AdvisoryCmd, RangeCmd, ResetCmd
 
 FEED = "feed"
@@ -19,24 +19,39 @@ def team_caller(team_id: str) -> str:
     return TEAM_PREFIX + team_id
 
 
+class Running(NamedTuple):
+    """What a deployment runs of one package: the version text as the latest scan wrote it,
+    and its key (the same version has one key however it is written)."""
+    text: str
+    key: Version
+
+
+@dataclass(frozen=True)
+class Release:
+    """A released version of a package, as the feed wrote it."""
+    text: str
+    day: int
+
+
 @dataclass
 class Deployment:
     deployment_id: str
     team_id: str
     criticality: int
     windows: list[int]
-    running: dict[str, Version] = field(default_factory=dict)   # package -> version it runs
+    running: dict[PackageKey, Running] = field(default_factory=dict)   # package -> what it runs
     last_scan_day: Optional[int] = None
 
     def record(self) -> dict:
-        """The deployment as the API shows it, packages in package order."""
+        """The deployment as the API shows it, packages in order of ecosystem, then name."""
         return {
             "deployment_id": self.deployment_id,
             "team_id": self.team_id,
             "criticality": self.criticality,
             "windows": list(self.windows),
-            "packages": [{"package": p, "version": version_text(self.running[p])}
-                         for p in sorted(self.running)],
+            "packages": [{"ecosystem": ecosystem, "package": package,
+                          "version": self.running[(ecosystem, package)].text}
+                         for ecosystem, package in sorted(self.running)],
             "last_scan_day": self.last_scan_day,
         }
 
@@ -44,6 +59,7 @@ class Deployment:
 @dataclass
 class Advisory:
     advisory_id: str
+    ecosystem: str
     package: str
     ranges: tuple[RangeCmd, ...]
     severity: int
@@ -51,10 +67,16 @@ class Advisory:
     published_day: int
     exploited_day: Optional[int] = None
 
+    @property
+    def package_key(self) -> PackageKey:
+        """The package the advisory is about: its ecosystem and its name."""
+        return self.ecosystem, self.package
+
     def record(self) -> dict:
         """The advisory as the API shows it."""
         return {
             "advisory_id": self.advisory_id,
+            "ecosystem": self.ecosystem,
             "package": self.package,
             "ranges": [{"introduced": r.introduced, "fixed": r.fixed} for r in self.ranges],
             "severity": self.severity,
@@ -64,13 +86,14 @@ class Advisory:
         }
 
     def covers(self, version: Version) -> bool:
-        """True when ``version`` is inside one of the advisory's ranges."""
+        """True when the version with this key is inside one of the advisory's ranges."""
         return any(in_range(version, r.introduced_key, r.fixed_key) for r in self.ranges)
 
     @classmethod
     def from_command(cls, cmd: AdvisoryCmd) -> "Advisory":
         """A new, unflagged advisory published on the command's day."""
-        return cls(cmd.advisory_id, cmd.package, cmd.ranges, cmd.severity, cmd.likelihood, cmd.day)
+        return cls(cmd.advisory_id, cmd.ecosystem, cmd.package, cmd.ranges, cmd.severity,
+                   cmd.likelihood, cmd.day)
 
 
 @dataclass(frozen=True)
@@ -99,12 +122,12 @@ class State:
         self.token_owner: dict[str, str] = {}      # a current token -> caller id
         self.caller_token: dict[str, str] = {}     # caller id -> its current token
         self.tokens_ever: set[str] = set()         # every token any caller holds or has held
-        self.releases: dict[tuple[str, str], int] = {}   # (package, version) -> release day
-        self.versions_by_package: dict[str, list[Version]] = {}   # released versions, oldest first
+        self.releases: dict[PackageKey, dict[Version, Release]] = {}   # package -> version key -> release
+        self.versions_by_package: dict[PackageKey, list[Version]] = {}   # released version keys, oldest first
         self.plans: dict[int, dict] = {}           # day -> the plan made for it
         self.advisories: dict[str, Advisory] = {}
-        self.advisories_by_package: dict[str, list[Advisory]] = {}
-        self.deployments_by_package: dict[str, set[str]] = {}   # package -> deployments running it
+        self.advisories_by_package: dict[PackageKey, list[Advisory]] = {}
+        self.deployments_by_package: dict[PackageKey, set[str]] = {}   # package -> deployments running it
         self.open_exposures: dict[str, dict[str, Exposure]] = {}   # deployment -> advisory -> exposure
         self.stored: dict[tuple[str, str], StoredResponse] = {}   # (caller id, key) -> response
         self.highest_day = 0
@@ -139,21 +162,26 @@ class State:
         if day > self.highest_day:
             self.highest_day = day
 
-    def add_release(self, package: str, version: Version, day: int) -> bool:
-        """Record a release; False (nothing recorded) when that package and version exist."""
-        text = version_text(version)
-        if (package, text) in self.releases:
+    def is_released(self, package: PackageKey, version: Version) -> bool:
+        """True when the package has a release that is the same version as ``version``."""
+        return version in self.releases.get(package, ())
+
+    def add_release(self, package: PackageKey, text: str, version: Version, day: int) -> bool:
+        """Record a release; False (nothing recorded) when the package has that version already,
+        however the text is written."""
+        by_version = self.releases.setdefault(package, {})
+        if version in by_version:
             return False
-        self.releases[(package, text)] = day
+        by_version[version] = Release(text, day)
         insort(self.versions_by_package.setdefault(package, []), version)
         return True
 
     def add_advisory(self, advisory: Advisory) -> None:
         """Record a new advisory and index it by package."""
         self.advisories[advisory.advisory_id] = advisory
-        self.advisories_by_package.setdefault(advisory.package, []).append(advisory)
+        self.advisories_by_package.setdefault(advisory.package_key, []).append(advisory)
 
-    def set_running(self, deployment: Deployment, running: dict[str, Version], day: int) -> None:
+    def set_running(self, deployment: Deployment, running: dict[PackageKey, Running], day: int) -> None:
         """Replace what a deployment runs (a scan) and keep the package index in step."""
         for package in deployment.running.keys() - running.keys():
             self.deployments_by_package[package].discard(deployment.deployment_id)

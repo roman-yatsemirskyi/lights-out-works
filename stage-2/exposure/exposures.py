@@ -10,7 +10,6 @@ from __future__ import annotations
 from bisect import bisect_left
 from typing import Iterator, Optional
 
-from .grammar import version_text
 from .state import Advisory, Deployment, Exposure, State
 
 EXPLOITED_FACTOR = 10
@@ -32,9 +31,9 @@ def sync_deployment(state: State, deployment: Deployment, day: int) -> None:
     """After a scan on ``day``: close what no longer holds, open what holds now, keep the rest."""
     holding = {
         advisory.advisory_id: advisory
-        for package, version in deployment.running.items()
+        for package, running in deployment.running.items()
         for advisory in state.advisories_by_package.get(package, ())
-        if advisory.covers(version)
+        if advisory.covers(running.key)
     }
     current = state.open_exposures.setdefault(deployment.deployment_id, {})
     for advisory_id in [a for a in current if a not in holding]:
@@ -46,9 +45,9 @@ def sync_deployment(state: State, deployment: Deployment, day: int) -> None:
 
 def open_for_advisory(state: State, advisory: Advisory) -> None:
     """After an advisory is published: open an exposure for every deployment it already reaches."""
-    for deployment_id in state.deployments_by_package.get(advisory.package, ()):
-        version = state.deployments[deployment_id].running[advisory.package]
-        if advisory.covers(version):
+    for deployment_id in state.deployments_by_package.get(advisory.package_key, ()):
+        running = state.deployments[deployment_id].running[advisory.package_key]
+        if advisory.covers(running.key):
             state.open_exposures.setdefault(deployment_id, {})[advisory.advisory_id] = Exposure(
                 advisory.published_day, fix_by_day(advisory.published_day, advisory.severity))
 
@@ -60,12 +59,13 @@ def _exploited(advisory: Advisory) -> bool:
 def record(state: State, deployment_id: str, advisory_id: str, exposure: Exposure) -> dict:
     """The exposure as the API shows it."""
     advisory = state.advisories[advisory_id]
-    version = state.deployments[deployment_id].running[advisory.package]
+    running = state.deployments[deployment_id].running[advisory.package_key]
     return {
         "deployment_id": deployment_id,
         "advisory_id": advisory_id,
+        "ecosystem": advisory.ecosystem,
         "package": advisory.package,
-        "version": version_text(version),
+        "version": running.text,
         "opened_day": exposure.opened_day,
         "fix_by": exposure.fix_by,
         "exploited": _exploited(advisory),
@@ -83,16 +83,19 @@ def _walk(state: State, deployment_ids: list[str]) -> Iterator[tuple[str, str, E
 
 
 def listing(state: State, deployment_ids: list[str], limit: int,
-            after: Optional[tuple[str, str]]) -> tuple[list[dict], bool]:
+            after: Optional[tuple[str, str]], ecosystem: Optional[str] = None) -> tuple[list[dict], bool]:
     """One page: up to ``limit`` exposures that sort after ``after``, and whether more follow.
 
-    ``deployment_ids`` are the deployments to list, in order.
+    ``deployment_ids`` are the deployments to list, in order.  With ``ecosystem`` only the
+    exposures of packages of that ecosystem are listed; the others are skipped, not counted.
     """
     if after is not None:
         deployment_ids = deployment_ids[bisect_left(deployment_ids, after[0]):]
     page: list[dict] = []
     for deployment_id, advisory_id, exposure in _walk(state, deployment_ids):
         if after is not None and (deployment_id, advisory_id) <= after:
+            continue
+        if ecosystem is not None and state.advisories[advisory_id].ecosystem != ecosystem:
             continue
         if len(page) == limit:
             return page, True
