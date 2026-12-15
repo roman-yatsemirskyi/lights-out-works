@@ -5,7 +5,10 @@ Two things live here because they share one format:
 * the **export document** (``GET /_test/export``, ``POST /_test/import``): the whole state as
   ``{"format", "version", "state", "digest"}``; reading one back validates every member and
   every cross-reference, and builds a new ``State`` (the live one is never touched);
-* the **store**: a snapshot file plus an fsynced journal in ``DATA_DIR``.
+* the **store**: a snapshot file plus a journal in ``DATA_DIR``.  Each journal line is written
+  to the operating system before the request is answered, so a killed process loses nothing it
+  answered; the journal is flushed to the disk about every 50 ms, at every checkpoint and at a
+  clean shutdown, so a power loss can lose the last 50 ms (DESIGN ADR-6, risk K6).
 
 Layout of ``DATA_DIR`` (generation ``N`` counts the snapshots written so far)::
 
@@ -24,6 +27,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import threading
 import zlib
 from typing import Any, Iterable, Optional
@@ -38,6 +42,8 @@ from .state import (Advisory, Deployment, Exposure, FEED, OPS, SCANNER, State, S
 FORMAT = "exposure-state"
 VERSION = 1
 MAX_KEY_LENGTH = schema.MAX_KEY_LENGTH
+SYNC_INTERVAL = 0.05              # seconds between flushes of the journal to the disk
+STORAGE_EXIT = 1                  # the process exit code after a failed write to the data directory
 
 _SNAPSHOT_RE = re.compile(r"snapshot-([0-9]+)\.json")
 _JOURNAL_RE = re.compile(r"journal-([0-9]+)\.log")
@@ -322,23 +328,20 @@ class Store:
     def __init__(self, directory: str) -> None:
         self.directory = directory
         self.generation = 0
-        self._journal: Any = None
-        # Group commit: lines are queued in ``_buffer`` one at a time under the caller's lock;
-        # the thread that finds queued lines to flush becomes the leader and writes all of
-        # them and runs one fsync, while the others queue more or wait for it.  Queuing
-        # does not touch the file, so it never waits for a disk flush (on Windows a write
-        # waits for a flush running on the same handle).  ``_written`` and ``_synced`` count
-        # lines (they only rise); ``_syncing`` is true while a leader runs; ``_error`` is the
-        # first failure, after which nothing is answered.
-        # A request that must wait sleeps on its own event, which is set only when its lines
-        # are durable (or the disk failed): one flush never wakes requests it does not serve.
-        self._cond = threading.Condition()
-        self._buffer: list[bytes] = []
-        self._written = 0
-        self._synced = 0
-        self._syncing = False
-        self._waiters: list[tuple[int, threading.Event]] = []
-        self._error: Optional[StorageError] = None
+        # The journal is a file descriptor written with one unbuffered ``os.write`` per line:
+        # when ``append`` returns the line is in the operating system, which keeps it if this
+        # process is killed.  A background thread runs ``os.fsync`` about every SYNC_INTERVAL
+        # seconds when lines were added, so a stalled disk never delays an answer; a host
+        # power loss can lose the last interval of answered writes (DESIGN ADR-6, risk K6).
+        # ``_lock`` guards the descriptor and ``_dirty``; ``_sync_lock`` is held while the
+        # descriptor is flushed, swapped or closed, so it is never closed under an fsync.
+        # Order of taking: ``_sync_lock``, then ``_lock``.
+        self._fd: Optional[int] = None
+        self._lock = threading.Lock()
+        self._sync_lock = threading.Lock()
+        self._dirty = False
+        self._stop = threading.Event()
+        self._syncer: Optional[threading.Thread] = None
 
     # ------------------------------------------------------------ paths ----
     def _snapshot(self, generation: int) -> str:
@@ -375,12 +378,21 @@ class Store:
                 service.state = self._load_snapshot(self.generation)
             replayed = self._replay(service, make_request)
             self._remove_older(self.generation, names)
-            self._journal = open(self._journal_path(self.generation), "ab")
+            self._fd = self._open_journal(self.generation)
         except OSError as exc:
             raise StorageError("cannot use the data directory %s: %s" % (self.directory, exc)) from exc
         if replayed:
             self.checkpoint(service.state)         # so the next start does not replay them again
+        self._syncer = threading.Thread(target=self._sync_loop, name="journal-sync", daemon=True)
+        self._syncer.start()
         return replayed
+
+    @staticmethod
+    def _open_journal_file(path: str) -> int:
+        return os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o600)
+
+    def _open_journal(self, generation: int) -> int:
+        return self._open_journal_file(self._journal_path(generation))
 
     def _load_snapshot(self, generation: int) -> State:
         path = self._snapshot(generation)
@@ -428,80 +440,48 @@ class Store:
 
     # ---------------------------------------------------------- writing ----
     def append(self, request: Any) -> None:
-        """Queue one applied request for the journal (not yet durable: see ``wait_durable``).
+        """Write one applied request to the journal, into the operating system, at once.
 
         Callers hold one lock around the change and this call, so lines are in the order the
-        changes were made.
+        changes were made.  Raises StorageError when the line cannot be written; the file
+        then has at most a torn last line, which the next start cuts off.
         """
         line = journal_line(request)
-        with self._cond:
-            if self._error is not None:
-                raise self._error
-            self._buffer.append(line)
-            self._written += 1
-
-    @property
-    def written(self) -> int:
-        """The number of lines written so far: an answer that depends on them waits for this many."""
-        with self._cond:
-            return self._written
-
-    def _fail(self, error: StorageError) -> StorageError:
-        with self._cond:
-            if self._error is None:
-                self._error = error
-            for _upto, event in self._waiters:
-                event.set()                      # they find the error and raise it
-            self._waiters.clear()
-            return self._error
-
-    def _wake_locked(self) -> None:
-        """After a flush: wake the waiters it served, and one of the others to lead the next flush."""
-        still = []
-        for upto, event in self._waiters:
-            if upto <= self._synced:
-                event.set()
-            else:
-                still.append((upto, event))
-        if still:
-            still.pop(0)[1].set()                # it leads the next flush, which serves them all
-        self._waiters = still
-
-    def wait_durable(self, upto: int) -> None:
-        """Return when the first ``upto`` lines are on disk; raises StorageError when they cannot be.
-
-        The first thread that finds lines to flush writes all queued lines and runs one fsync;
-        the others that need them sleep until that flush (or the next one) has served them,
-        so many requests share one disk flush.
-        """
-        while True:
-            with self._cond:
-                if self._error is not None:
-                    raise self._error
-                if self._synced >= upto:
-                    return
-                if not self._syncing:
-                    self._syncing = True
-                    lines, self._buffer = self._buffer, []
-                    target, journal = self._written, self._journal
-                    break
-                event = threading.Event()
-                self._waiters.append((upto, event))
-            event.wait()
         try:
-            journal.write(b"".join(lines))
-            journal.flush()
-            os.fsync(journal.fileno())
-        except (OSError, ValueError) as exc:
-            with self._cond:
-                self._syncing = False
-                self._cond.notify_all()
-            raise self._fail(StorageError("cannot sync the journal: %s" % exc)) from exc
-        with self._cond:
-            self._synced = max(self._synced, target)
-            self._syncing = False
-            self._cond.notify_all()              # a checkpoint may be waiting to swap the journal
-            self._wake_locked()
+            with self._lock:
+                if self._fd is None:
+                    raise OSError("the journal is closed")
+                view = memoryview(line)
+                while view:                      # os.write may write less than all of it
+                    view = view[os.write(self._fd, view):]
+                self._dirty = True
+        except OSError as exc:
+            raise StorageError("cannot write the journal: %s" % exc) from exc
+
+    def _sync_loop(self) -> None:
+        """Flush the journal to the disk about every SYNC_INTERVAL seconds while lines are added.
+
+        A failure is fatal: lines that were answered may not be on the disk, so nothing more is
+        answered from this process.
+        """
+        while not self._stop.wait(SYNC_INTERVAL):
+            try:
+                self._sync()
+            except StorageError as exc:
+                print("exposure: %s" % exc, file=sys.stderr, flush=True)
+                os._exit(STORAGE_EXIT)
+
+    def _sync(self) -> None:
+        with self._lock:
+            if not self._dirty:
+                return
+            self._dirty = False
+        with self._sync_lock:
+            try:
+                if self._fd is not None:
+                    os.fsync(self._fd)
+            except OSError as exc:
+                raise StorageError("cannot sync the journal: %s" % exc) from exc
 
     def checkpoint(self, state: State) -> None:
         """Make ``state`` the new snapshot and start an empty journal; raises StorageError."""
@@ -514,19 +494,16 @@ class Store:
                 fh.flush()
                 os.fsync(fh.fileno())
             os.replace(temporary, final)
-            journal = open(self._journal_path(generation), "ab")
+            journal = self._open_journal(generation)
             self._sync_directory()
         except OSError as exc:
-            raise self._fail(StorageError("cannot write the snapshot: %s" % exc)) from exc
-        with self._cond:
-            while self._syncing:                 # nobody may be flushing the journal being closed
-                self._cond.wait()
-            old, self._journal, self.generation = self._journal, journal, generation
-            self._buffer = []                    # the snapshot holds every line queued before it
-            self._synced = self._written
-            self._wake_locked()
-        if old is not None:
-            old.close()
+            raise StorageError("cannot write the snapshot: %s" % exc) from exc
+        with self._sync_lock:                    # nobody may be flushing the journal being closed
+            with self._lock:
+                old, self._fd, self.generation = self._fd, journal, generation
+                self._dirty = False              # the snapshot holds every line of the old journal
+            if old is not None:
+                os.close(old)
         for stale in (self._snapshot(generation - 1), self._journal_path(generation - 1)):
             try:
                 os.remove(stale)
@@ -534,6 +511,19 @@ class Store:
                 pass
 
     def close(self) -> None:
-        if self._journal is not None:
-            self._journal.close()
-            self._journal = None
+        """Flush the journal to the disk and close it (the end of a clean shutdown).
+
+        Raises StorageError when the flush fails.  After this, ``append`` fails.
+        """
+        self._stop.set()
+        with self._sync_lock:
+            with self._lock:
+                fd, self._fd = self._fd, None
+            if fd is None:
+                return
+            try:
+                os.fsync(fd)
+            except OSError as exc:
+                raise StorageError("cannot sync the journal: %s" % exc) from exc
+            finally:
+                os.close(fd)

@@ -2,9 +2,11 @@
 
 The state is kept in ``$DATA_DIR`` (default ``data`` in the working directory): it is read
 before the port is opened, so ``GET /health`` answers only once everything saved is loaded.
+Every answered change is in the operating system before its answer is sent, and reaches the
+disk within about 50 ms and at a clean shutdown.
 
-Exit codes: 0 after SIGTERM or SIGINT; 1 when a write to the data directory fails while
-serving (the answer to that request is 500, and the next start reads what the disk holds);
+Exit codes: 0 after SIGTERM or SIGINT; 1 when a write or a flush of the data directory fails
+(while serving the answer to that request is 500; the next start reads what the disk holds);
 2 when PORT is not a port number or the port cannot be bound; 3 when the data directory
 cannot be used or holds damaged data (nothing is served and nothing is changed).
 """
@@ -18,7 +20,7 @@ from typing import Mapping, Optional
 
 from .http_api import make_server
 from .service import Request, Service
-from .store import StorageError, Store
+from .store import STORAGE_EXIT, StorageError, Store
 
 DEFAULT_PORT = 8080
 DEFAULT_DATA_DIR = "data"
@@ -82,7 +84,13 @@ def main() -> int:
     try:
         server.serve_forever()
     finally:
-        server.server_close()       # every answered request is already on disk: nothing to flush
+        server.server_close()
+    try:
+        with server.lock:           # a request being answered finishes its journal line first
+            store.close()           # the journal reaches the disk before the process ends
+    except StorageError as exc:
+        print("exposure: %s" % exc, file=sys.stderr)
+        return STORAGE_EXIT
     return 0
 
 

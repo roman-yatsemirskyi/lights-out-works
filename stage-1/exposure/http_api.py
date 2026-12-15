@@ -20,12 +20,11 @@ from typing import Optional
 
 from .errors import ApiError, validation_failed
 from .service import Request, Response, SNAPSHOT, Service
-from .store import StorageError, Store
+from .store import STORAGE_EXIT, StorageError, Store
 
 MAX_BODY = 1024 * 1024            # every request body, decoded size
 MAX_IMPORT_BODY = 64 * 1024 * 1024   # the body of POST /_test/import: a whole exported state
 IMPORT_PATH = "/_test/import"
-STORAGE_EXIT = 1                  # the process exit code after a failed write to the data directory
 MAX_LINE = 8192                   # a chunk-size line or a trailer line
 MAX_TRAILERS = 100
 DRAIN_LIMIT = 4 * 1024 * 1024     # unread input discarded after a refusal, so the answer arrives
@@ -226,8 +225,9 @@ class Handler(BaseHTTPRequestHandler):
         store = server.store
         try:
             # The change and its journal line are made under the one lock, so lines are in
-            # the order of the changes.  The disk flush happens after the lock is released:
-            # requests that arrive meanwhile are applied and share the next flush.
+            # the order of the changes, and the line is in the operating system before the
+            # answer is sent (a killed process loses nothing it answered).  The flush to the
+            # disk is not waited for: the store does it in the background (ADR-6).
             with server.lock:
                 response = server.service.handle(request)
                 if store is not None:
@@ -239,15 +239,6 @@ class Handler(BaseHTTPRequestHandler):
                     except StorageError as exc:
                         print("exposure: %s" % exc, file=sys.stderr, flush=True)
                         self._die()
-                    pending = store.written
-            if store is not None:
-                # Nothing is answered before everything it could show is on disk: a write's own
-                # line, and the lines of earlier writes that a read or a repeated key may show.
-                try:
-                    store.wait_durable(pending)
-                except StorageError as exc:
-                    print("exposure: %s" % exc, file=sys.stderr, flush=True)
-                    self._die()
         except Exception:                                 # a defect: never leak details
             traceback.print_exc(file=sys.stderr)
             response = Response(500, {"error": {"code": "internal_error", "message": "internal error"}})
