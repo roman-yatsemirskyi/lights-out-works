@@ -235,7 +235,7 @@ class Handler(BaseHTTPRequestHandler):
                         if response.persist == SNAPSHOT:
                             store.checkpoint(server.service.state)
                         elif response.persist:
-                            store.append(request)
+                            store.append(request, response.result)
                     except StorageError as exc:
                         print("exposure: %s" % exc, file=sys.stderr, flush=True)
                         self._die()

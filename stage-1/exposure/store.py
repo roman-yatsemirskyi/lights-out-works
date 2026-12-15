@@ -293,31 +293,37 @@ def _dump(value: Any) -> bytes:
     return json.dumps(value, ensure_ascii=True, separators=(",", ":")).encode("ascii")
 
 
-def journal_line(request: Any) -> bytes:
+def journal_line(request: Any, result: Optional[dict] = None) -> bytes:
     """One journal line for a request: its checksum, a space, the JSON, a newline.
 
     ``request`` is a ``service.Request``; this module does not import the service, which
-    imports it for the transfer document.
+    imports it for the transfer document.  ``result`` is what replay must not compute again
+    (the plan an accepted ``POST /plans`` answered), or None.
     """
     payload = _dump([request.method, request.path, request.query, list(request.authorization),
                      list(request.idempotency_key),
-                     request.body.decode("utf-8", "surrogateescape")])
+                     request.body.decode("utf-8", "surrogateescape"), result])
     return b"%08x %s\n" % (zlib.crc32(payload), payload)
 
 
-def _parse_line(line: bytes, make_request: Any) -> Optional[Any]:
-    """The request on a journal line (without its newline); None when the line is damaged."""
+def _parse_line(line: bytes, make_request: Any) -> Optional[tuple[Any, Optional[dict]]]:
+    """The request and the kept result on a journal line (without its newline); None when the
+    line is damaged.  A line written before results were kept has six fields: no result."""
     checksum, space, payload = line.partition(b" ")
     try:
         if not space or len(checksum) != 8 or int(checksum, 16) != zlib.crc32(payload):
             return None
-        method, path, query, authorization, keys, body = json.loads(payload.decode("ascii"))
+        fields = json.loads(payload.decode("ascii"))
+        if not isinstance(fields, list) or len(fields) not in (6, 7):
+            return None
+        method, path, query, authorization, keys, body = fields[:6]
+        result = fields[6] if len(fields) == 7 else None
         if not (isinstance(method, str) and isinstance(path, str) and isinstance(query, str)
                 and isinstance(body, str) and isinstance(authorization, list)
-                and isinstance(keys, list)):
+                and isinstance(keys, list) and (result is None or isinstance(result, dict))):
             return None
         return make_request(method, path, tuple(authorization), tuple(keys),
-                            body.encode("utf-8", "surrogateescape"), query)
+                            body.encode("utf-8", "surrogateescape"), query), result
     except (ValueError, UnicodeError):
         return None
 
@@ -414,12 +420,12 @@ class Store:
         tail = lines.pop()                          # what follows the last newline
         good, replayed = 0, 0
         for number, line in enumerate(lines):
-            request = _parse_line(line, make_request)
-            if request is None:
+            entry = _parse_line(line, make_request)
+            if entry is None:
                 if number == len(lines) - 1 and not tail:    # the last line, torn
                     break
                 raise StorageError("line %d of %s is damaged" % (number + 1, path))
-            service.handle(request)
+            service.replay(*entry)
             good += len(line) + 1
             replayed += 1
         if good != len(data):                       # a torn last line: cut it off
@@ -439,14 +445,15 @@ class Store:
                     pass                            # a leftover is harmless: the newest generation wins
 
     # ---------------------------------------------------------- writing ----
-    def append(self, request: Any) -> None:
+    def append(self, request: Any, result: Optional[dict] = None) -> None:
         """Write one applied request to the journal, into the operating system, at once.
 
         Callers hold one lock around the change and this call, so lines are in the order the
-        changes were made.  Raises StorageError when the line cannot be written; the file
-        then has at most a torn last line, which the next start cuts off.
+        changes were made.  ``result`` is kept with it for replay (see ``journal_line``).
+        Raises StorageError when the line cannot be written; the file then has at most a
+        torn last line, which the next start cuts off.
         """
-        line = journal_line(request)
+        line = journal_line(request, result)
         try:
             with self._lock:
                 if self._fd is None:

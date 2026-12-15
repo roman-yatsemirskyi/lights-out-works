@@ -46,6 +46,9 @@ class Response:
     status: int
     body: Optional[dict]
     persist: str = NOT_STORED
+    # What the journal keeps besides the request, so that replay need not compute it again:
+    # the plan of an accepted POST /plans (ADR-6).
+    result: Optional[dict] = None
 
 
 @dataclass(frozen=True)
@@ -78,6 +81,21 @@ class Service:
         # The summary reads every open exposure; it is kept until the next change of state
         # (ADR-10).  Only requests that persist something change the state.
         self._summary_cache: Optional[dict] = None
+        self._installed_plan: Optional[dict] = None     # set only while ``replay`` runs
+
+    def replay(self, req: Request, result: Optional[dict]) -> Response:
+        """Apply a journalled request again at start.
+
+        ``result`` is what the journal kept with it: the plan an accepted ``POST /plans``
+        answered.  That plan is installed as it was answered, not computed again, so the
+        restart takes no longer than the requests that were cheap the first time, and a
+        replay yields the answer that was sent whatever the planner has become since.
+        """
+        self._installed_plan = result
+        try:
+            return self.handle(req)
+        finally:
+            self._installed_plan = None
 
     # ------------------------------------------------------------ pipeline ----
     def handle(self, req: Request) -> Response:
@@ -126,7 +144,7 @@ class Service:
             request_id, schema.canonical(parsed), response.status, response.body)
         if response.status in (200, 201):
             state.raise_day(cmd.day)
-        return Response(response.status, response.body, JOURNAL)
+        return Response(response.status, response.body, JOURNAL, response.result)
 
     def _route(self, method: str, segments: list[str]) -> Optional[tuple[Endpoint, tuple[str, ...]]]:
         for endpoint in self._routes:
@@ -288,10 +306,12 @@ class Service:
     def _plan(self, _caller: str, _entity: Any, cmd: schema.PlanCmd) -> Response:
         if cmd.day in self.state.plans:
             raise conflict("already_planned", "a plan for that day exists")
-        plan = {"day": cmd.day, "slots": cmd.slots,
-                "upgrades": planner.starting_policy(self.state, cmd.day, cmd.slots)}
+        plan = self._installed_plan
+        if plan is None or plan.get("day") != cmd.day or plan.get("slots") != cmd.slots:
+            plan = {"day": cmd.day, "slots": cmd.slots,
+                    "upgrades": planner.starting_policy(self.state, cmd.day, cmd.slots)}
         self.state.plans[cmd.day] = plan
-        return Response(201, {"plan": plan})
+        return Response(201, {"plan": plan}, NOT_STORED, plan)
 
     def _list_exposures(self, caller: str, _entity: Any, query: schema.ExposureQuery) -> Response:
         state = self.state
