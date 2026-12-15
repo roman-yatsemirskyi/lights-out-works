@@ -30,6 +30,24 @@ class ReleaseCmd:
 
 
 @dataclass(frozen=True)
+class YankCmd:
+    ecosystem: str
+    package: str
+    version: str
+    version_key: Version
+    day: int
+
+
+@dataclass(frozen=True)
+class FreezeCmd:
+    """A freeze of a deployment on every day from ``start`` to ``until``, asked for on ``day``."""
+    deployment_id: str
+    start: int
+    until: int
+    day: int
+
+
+@dataclass(frozen=True)
 class RangeCmd:
     introduced: Optional[str]
     fixed: Optional[str]
@@ -225,6 +243,27 @@ def release_body(body: Any) -> ReleaseCmd:
     package = _package(obj["package"])
     version, key = _version(ecosystem, obj["version"])
     return ReleaseCmd(ecosystem, package, version, key, _day(obj["day"]))
+
+
+def yank_body(body: Any) -> YankCmd:
+    """Validate the body of POST /yanks (the members of a release, ``ecosystem`` optional)."""
+    obj = _object(body, {"package", "version", "day"}, frozenset({"ecosystem"}))
+    ecosystem = _ecosystem(obj)
+    package = _package(obj["package"])
+    version, key = _version(ecosystem, obj["version"])
+    return YankCmd(ecosystem, package, version, key, _day(obj["day"]))
+
+
+def freeze_body(body: Any) -> FreezeCmd:
+    """Validate the body of POST /freezes: ``from`` is at least ``day`` and ``until`` at least ``from``."""
+    obj = _object(body, {"deployment_id", "from", "until", "day"})
+    deployment_id = _id(obj["deployment_id"], "deployment_id")
+    start, until, day = obj["from"], obj["until"], obj["day"]
+    if not (is_day(start) and is_day(until) and is_day(day)):
+        raise validation_failed("from, until and day must be integers from 0 up to the largest accepted day")
+    if not day <= start <= until:
+        raise validation_failed("from must be at least day, and until at least from")
+    return FreezeCmd(deployment_id, start, until, day)
 
 
 def _range(value: Any, ecosystem: str) -> RangeCmd:

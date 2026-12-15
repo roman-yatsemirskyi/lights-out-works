@@ -26,11 +26,12 @@ class Running(NamedTuple):
     key: Version
 
 
-@dataclass(frozen=True)
+@dataclass
 class Release:
-    """A released version of a package, as the feed wrote it."""
+    """A released version of a package, as the feed wrote it, and the day it was yanked (or None)."""
     text: str
     day: int
+    yanked_day: Optional[int] = None
 
 
 @dataclass
@@ -124,6 +125,7 @@ class State:
         self.tokens_ever: set[str] = set()         # every token any caller holds or has held
         self.releases: dict[PackageKey, dict[Version, Release]] = {}   # package -> version key -> release
         self.versions_by_package: dict[PackageKey, list[Version]] = {}   # released version keys, oldest first
+        self.freezes: dict[str, list[tuple[int, int, int]]] = {}   # deployment -> (from, until, day) of each freeze
         self.plans: dict[int, dict] = {}           # day -> the plan made for it
         self.advisories: dict[str, Advisory] = {}
         self.advisories_by_package: dict[PackageKey, list[Advisory]] = {}
@@ -166,13 +168,14 @@ class State:
         """True when the package has a release that is the same version as ``version``."""
         return version in self.releases.get(package, ())
 
-    def add_release(self, package: PackageKey, text: str, version: Version, day: int) -> bool:
+    def add_release(self, package: PackageKey, text: str, version: Version, day: int,
+                    yanked_day: Optional[int] = None) -> bool:
         """Record a release; False (nothing recorded) when the package has that version already,
         however the text is written."""
         by_version = self.releases.setdefault(package, {})
         if version in by_version:
             return False
-        by_version[version] = Release(text, day)
+        by_version[version] = Release(text, day, yanked_day)
         insort(self.versions_by_package.setdefault(package, []), version)
         return True
 

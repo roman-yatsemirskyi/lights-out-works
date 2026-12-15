@@ -41,6 +41,7 @@ from .state import (Advisory, Deployment, Exposure, FEED, OPS, Running, SCANNER,
 
 FORMAT = "exposure-state"
 VERSION = 2
+STAGE_ONE_VERSION = 1             # the version of the documents the first service exported
 MAX_KEY_LENGTH = schema.MAX_KEY_LENGTH
 SYNC_INTERVAL = 0.05              # seconds between flushes of the journal to the disk
 STORAGE_EXIT = 1                  # the process exit code after a failed write to the data directory
@@ -73,7 +74,8 @@ def to_doc(state: State) -> dict:
         "callers": [{"caller": c, "token": t} for c, t in sorted(state.caller_token.items())],
         "tokens_ever": sorted(state.tokens_ever),
         "deployments": deployments,
-        "releases": [{"ecosystem": e, "package": p, "version": r.text, "day": r.day}
+        "releases": [{"ecosystem": e, "package": p, "version": r.text, "day": r.day,
+                      "yanked_day": r.yanked_day}
                      for (e, p), by_version in sorted(state.releases.items())
                      for _version, r in sorted(by_version.items())],
         "advisories": [a.record() for a in state.advisories.values()],
@@ -82,6 +84,8 @@ def to_doc(state: State) -> dict:
              "opened_day": state.open_exposures[d][a].opened_day,
              "fix_by": state.open_exposures[d][a].fix_by}
             for d in sorted(state.open_exposures) for a in sorted(state.open_exposures[d])],
+        "freezes": [{"deployment_id": d, "from": start, "until": until, "day": day}
+                    for d in sorted(state.freezes) for start, until, day in state.freezes[d]],
         "plans": [state.plans[day] for day in sorted(state.plans)],
         "highest_day": state.highest_day,
         "stored": [
@@ -125,9 +129,16 @@ def _token(value: Any) -> str:
 
 
 def parse_document(parsed: Any) -> State:
-    """The state an export document holds; 422 when anything about it is wrong."""
+    """The state an export document holds; 422 when anything about it is wrong.
+
+    A document of the first service (version 1) is accepted too: its digest is checked on the
+    document as received, then its state is turned into a version 2 state, in which every
+    package is in ``plain``, no release is yanked and nothing is frozen; the one reader of
+    version 2 validates the result.  Stored responses are copied untouched.
+    """
     doc = _obj(parsed, {"format", "version", "state", "digest"})
-    if doc["format"] != FORMAT or not is_int(doc["version"]) or doc["version"] != VERSION:
+    if doc["format"] != FORMAT or not is_int(doc["version"]) or doc["version"] not in (
+            VERSION, STAGE_ONE_VERSION):
         _bad()
     body = doc["state"]
     try:
@@ -135,13 +146,50 @@ def parse_document(parsed: Any) -> State:
             _bad("the digest of the document does not match its state")
     except (RecursionError, ValueError):             # nested too deep, or an integer too long
         _bad()
+    if doc["version"] == STAGE_ONE_VERSION:
+        body = stage_one_state(body)
     return from_doc(body)
+
+
+def stage_one_state(body: dict) -> dict:
+    """The version 2 ``state`` that means the same as a version 1 ``state``.
+
+    Pure: it builds a new dict and checks only the shape it needs to read; the values are
+    validated afterwards by ``from_doc``.  Raises ApiError 422 for a state of another shape.
+    """
+    body = _obj(body, ("teams", "callers", "tokens_ever", "deployments", "releases", "advisories",
+                       "exposures", "plans", "highest_day", "stored"))
+
+    def in_plain(entries: Any, keys: tuple) -> list:
+        """Each entry has exactly the members it had in version 1, and now names ``plain``."""
+        return [dict(_obj(entry, keys), ecosystem="plain") for entry in _list(entries)]
+
+    deployments = []
+    for entry in _list(body["deployments"]):
+        entry = _obj(entry, ("deployment_id", "team_id", "criticality", "windows", "running",
+                             "last_scan_day"))
+        deployments.append(dict(entry, running=in_plain(entry["running"], ("package", "version"))))
+    plans = []
+    for entry in _list(body["plans"]):
+        entry = _obj(entry, ("day", "slots", "upgrades"))
+        plans.append(dict(entry, upgrades=in_plain(entry["upgrades"],
+                                                   ("deployment_id", "package", "version"))))
+    result = dict(body)
+    result["deployments"] = deployments
+    result["releases"] = [dict(r, yanked_day=None)
+                          for r in in_plain(body["releases"], ("package", "version", "day"))]
+    result["advisories"] = in_plain(body["advisories"], (
+        "advisory_id", "package", "ranges", "severity", "likelihood", "published_day",
+        "exploited_day"))
+    result["plans"] = plans
+    result["freezes"] = []
+    return result
 
 
 def from_doc(body: Any) -> State:
     """Validate the ``state`` of a document and build a new ``State`` from it."""
     body = _obj(body, ("teams", "callers", "tokens_ever", "deployments", "releases", "advisories",
-                       "exposures", "plans", "highest_day", "stored"))
+                       "exposures", "freezes", "plans", "highest_day", "stored"))
     state = State()
     _read_teams_and_tokens(state, body)
     _read_releases(state, body["releases"])
@@ -152,6 +200,8 @@ def from_doc(body: Any) -> State:
     if not is_day(body["highest_day"]):
         _bad()
     state.highest_day = body["highest_day"]
+    _read_freezes(state, body["freezes"])
+    _check_yanks(state)
     _read_stored(state, body["stored"])
     return state
 
@@ -184,14 +234,16 @@ def _read_teams_and_tokens(state: State, body: dict) -> None:
 
 def _read_releases(state: State, entries: Any) -> None:
     for entry in _list(entries):
-        entry = _obj(entry, ("ecosystem", "package", "version", "day"))
+        entry = _obj(entry, ("ecosystem", "package", "version", "day", "yanked_day"))
         if not is_ecosystem(entry["ecosystem"]) or not is_package_name(entry["package"]):
             _bad()
         version = parse_version(entry["ecosystem"], entry["version"])
-        if version is None or not is_day(entry["day"]):
+        yanked = entry["yanked_day"]
+        if (version is None or not is_day(entry["day"])
+                or (yanked is not None and (not is_day(yanked) or yanked < entry["day"]))):
             _bad()
         if not state.add_release((entry["ecosystem"], entry["package"]), entry["version"], version,
-                                 entry["day"]):
+                                 entry["day"], yanked):
             _bad()
 
 
@@ -262,6 +314,25 @@ def _read_exposures(state: State, entries: Any) -> None:
                    for a in state.advisories_by_package.get(p, ()) if a.covers(running.key)}
         if holding != set(state.open_exposures.get(deployment_id, ())):
             _bad()
+
+
+def _read_freezes(state: State, entries: Any) -> None:
+    for entry in _list(entries):
+        entry = _obj(entry, ("deployment_id", "from", "until", "day"))
+        start, until, day = entry["from"], entry["until"], entry["day"]
+        if (entry["deployment_id"] not in state.deployments
+                or not (is_day(start) and is_day(until) and is_day(day))
+                or not day <= start <= until or day > state.highest_day):
+            _bad()
+        state.freezes.setdefault(entry["deployment_id"], []).append((start, until, day))
+
+
+def _check_yanks(state: State) -> None:
+    """A release is yanked on a day the service has accepted."""
+    for by_version in state.releases.values():
+        for release in by_version.values():
+            if release.yanked_day is not None and release.yanked_day > state.highest_day:
+                _bad()
 
 
 def _read_plans(state: State, entries: Any) -> None:

@@ -210,6 +210,10 @@ class Service:
                      validate=schema.token_body, keyed=True),
             Endpoint("POST", ("releases",), frozenset({FEED}), none, self._release,
                      validate=schema.release_body, keyed=True),
+            Endpoint("POST", ("yanks",), frozenset({FEED}), none, self._yank,
+                     validate=schema.yank_body, keyed=True),
+            Endpoint("POST", ("freezes",), frozenset({TEAM, OPS}), none, self._freeze,
+                     validate=schema.freeze_body, keyed=True),
             Endpoint("POST", ("advisories",), frozenset({FEED}), none, self._publish_advisory,
                      validate=schema.advisory_body, keyed=True),
             Endpoint("POST", ("advisories", None, "exploited"), frozenset({FEED}),
@@ -262,6 +266,26 @@ class Service:
             raise conflict("already_released", "that package and version are already released")
         return Response(201, {"release": {"ecosystem": cmd.ecosystem, "package": cmd.package,
                                           "version": cmd.version, "day": cmd.day}})
+
+    def _yank(self, _caller: str, _entity: Any, cmd: schema.YankCmd) -> Response:
+        package = (cmd.ecosystem, cmd.package)
+        release = self.state.releases.get(package, {}).get(cmd.version_key)
+        if release is None:
+            raise conflict("unknown_release", "that package and version have not been released")
+        if release.yanked_day is not None:
+            raise conflict("already_yanked", "that release is already yanked")
+        release.yanked_day = cmd.day
+        return Response(200, {"yank": {"ecosystem": cmd.ecosystem, "package": cmd.package,
+                                       "version": release.text, "day": cmd.day}})
+
+    def _freeze(self, caller: str, _entity: Any, cmd: schema.FreezeCmd) -> Response:
+        deployment = self.state.deployments.get(cmd.deployment_id)
+        if deployment is None or (
+                _kind(caller) == TEAM and team_caller(deployment.team_id) != caller):
+            raise not_found("no such deployment")
+        self.state.freezes.setdefault(cmd.deployment_id, []).append((cmd.start, cmd.until, cmd.day))
+        return Response(201, {"freeze": {"deployment_id": cmd.deployment_id, "from": cmd.start,
+                                         "until": cmd.until, "day": cmd.day}})
 
     def _publish_advisory(self, _caller: str, _entity: Any, cmd: schema.AdvisoryCmd) -> Response:
         advisories = self.state.advisories
