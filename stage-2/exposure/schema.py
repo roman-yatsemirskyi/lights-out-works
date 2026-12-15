@@ -1,7 +1,10 @@
 """Request validators: raw bytes or parsed JSON in, a normalised command or a 422 out.
 
 A body, or an object inside it, with a member that is not named for it is refused,
-as is a missing member, a wrong type or a value out of range.
+as is a missing member, a wrong type or a value out of range.  The one exception is the
+form of the dashboard (``dashboard_form``, DESIGN ADR-17): it is an urlencoded form, a
+field it does not list is ignored and a missing field counts as empty; a listed field
+given twice, a value outside its values and text that is not UTF-8 are refused.
 """
 from __future__ import annotations
 

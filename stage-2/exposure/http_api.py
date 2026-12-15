@@ -1,4 +1,5 @@
-"""HTTP adapter: framing, routing hand-over, JSON encoding, the global lock.
+"""HTTP adapter: framing, routing hand-over, the encoding of an answer (JSON, or the
+dashboard's HTML page with its headers), the global lock.
 
 Built on the standard library's threading HTTP server.  Everything the specification
 refuses at the transport level (a body over the limit, a bad Content-Length, both
