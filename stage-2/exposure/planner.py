@@ -140,7 +140,7 @@ def plan(state: State, day: int, slots: int) -> list[dict]:
     ``slots`` of them, so the plan has fewer upgrades only when the candidates ended.
     Sorted by (deployment id, ecosystem, package).
     """
-    views: dict[str, _PackageView] = {}
+    views: dict[PackageKey, _PackageView] = {}
     memo: dict[tuple, Optional[tuple[int, int]]] = {}
     today = day % 7
     ranked = []
