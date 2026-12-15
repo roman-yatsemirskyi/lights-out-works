@@ -309,7 +309,7 @@ class Service:
         plan = self._installed_plan
         if plan is None or plan.get("day") != cmd.day or plan.get("slots") != cmd.slots:
             plan = {"day": cmd.day, "slots": cmd.slots,
-                    "upgrades": planner.starting_policy(self.state, cmd.day, cmd.slots)}
+                    "upgrades": planner.plan(self.state, cmd.day, cmd.slots)}
         self.state.plans[cmd.day] = plan
         return Response(201, {"plan": plan}, NOT_STORED, plan)
 
