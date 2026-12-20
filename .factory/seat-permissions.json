@@ -1,0 +1,44 @@
+{
+  "permissions": {
+    "allow": [
+      "Read(//d/work/df-run/**)",
+      "Edit(//d/work/df-run/**)",
+      "TodoWrite",
+      "Bash(python:*)",
+      "Bash(git status:*)",
+      "Bash(git add:*)",
+      "Bash(git commit:*)",
+      "Bash(git log:*)",
+      "Bash(git diff:*)",
+      "Bash(git show:*)",
+      "Bash(band plan:*)",
+      "Bash(band work:*)",
+      "Bash(band chat participants:*)",
+      "Bash(band chat recap:*)",
+      "Bash(band send:*)",
+      "Bash(band progress:*)",
+      "Bash(band task:*)",
+      "mcp__jam",
+      "mcp__jam_tasks",
+      "Bash(git -C result status:*)",
+      "Bash(git -C result add:*)",
+      "Bash(git -C result commit:*)",
+      "Bash(git -C result log:*)",
+      "Bash(git -C result diff:*)",
+      "Bash(git -C result show:*)",
+      "Bash(git -C result rev-parse:*)"
+    ],
+    "deny": [
+      "mcp__jam__AskUserQuestion",
+      "AskUserQuestion"
+    ]
+  },
+  "env": {
+    "PYTHONPATH": "D:\\work\\df-run\\.factory\\guard",
+    "PYTHONDONTWRITEBYTECODE": "1",
+    "PYTHONUTF8": "1",
+    "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+    "TMP": "D:\\work\\df-run\\.tmp",
+    "TEMP": "D:\\work\\df-run\\.tmp"
+  }
+}

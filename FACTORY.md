@@ -62,9 +62,14 @@ release: @lo-scribe (README, SECURITY) + @lo-checker (clean-room start, version,
 
 ## What is in this repository
 
+- `README.md`, `FACTORY.md`: how to read the repository, and the factory's design.
 - `mandates/`, `playbook/`, `PROTOCOL.md`: what the seats are and how they work.
-- `tools/factory.py`: evidence, gates, judges, lessons, limits, status and scorecard. `tools/trace.py`: requirement traceability. `tools/check_mandate.py`: genericity check.
+- `tools/factory.py`: evidence, gates, judges, lessons, limits, status and scorecard. `tools/bay.py`: the clean-room check bay. `tools/trace.py`: requirement traceability. `tools/check_mandate.py`: genericity check.
 - `.factory/guard/`: the Python audit-hook guard. `.claude/settings.json`: the seats' permissions.
-- `jobs/<job>/`: everything the band produced for each job, with its run logs and judgments.
-- `factory-log/`: judgments, lessons, events and status across all jobs. `SCORECARD.md`: the numbers.
-- `room-export/`: the Band Desktop room transcripts of the runs.
+- `docs/`: the benchmark behind the seat split, and the isolation and operator-key test logs.
+- `SCORECARD.md`: the numbers for the submitted run.
+- `room.json`: the Band Desktop room transcript of the submitted run (exposure-1), downloaded unchanged.
+- `usage.json`: the tokens the seats used, per model.
+- `stage-1/`, `stage-2/`: each a complete Exposure service for that stage — its Dockerfile, RUN.md and source.
+
+The run's full job artifacts, per-job logs and the cross-job `factory-log/` live in the factory workspace and are kept out of this public repository for size; the submitted run is shown in full by `room.json` and `SCORECARD.md`.
