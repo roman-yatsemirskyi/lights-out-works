@@ -1,0 +1,104 @@
+{
+  "generated": "2026-12-20T11:56:27Z",
+  "jobs": [
+    {
+      "job": "tabstat",
+      "started": "2026-12-14T09:09:37Z",
+      "lessons_in_base_at_start": 0,
+      "reviews": 28,
+      "first_pass": 17,
+      "first_pass_rate": 0.607,
+      "verdicts": 48,
+      "returns": 11,
+      "repeats": 0,
+      "escalations": 0,
+      "stops": 0,
+      "lessons_added": 11,
+      "stages_passed": 5,
+      "returns_by_role": {
+        "analyst": 2,
+        "architect": 2,
+        "developer": 2,
+        "tester": 3,
+        "qa": 2
+      }
+    },
+    {
+      "job": "exposure-stage-1",
+      "started": "2026-12-14T17:24:48Z",
+      "lessons_in_base_at_start": 11,
+      "reviews": 4,
+      "first_pass": 0,
+      "first_pass_rate": 0.0,
+      "verdicts": 7,
+      "returns": 7,
+      "repeats": 0,
+      "escalations": 0,
+      "stops": 0,
+      "lessons_added": 7,
+      "stages_passed": 0,
+      "returns_by_role": {
+        "analyst": 4,
+        "architect": 3
+      }
+    },
+    {
+      "job": "exposure-1",
+      "started": "2026-12-14T18:09:58Z",
+      "lessons_in_base_at_start": 18,
+      "reviews": 42,
+      "first_pass": 18,
+      "first_pass_rate": 0.429,
+      "verdicts": 90,
+      "returns": 30,
+      "repeats": 0,
+      "escalations": 0,
+      "stops": 4,
+      "lessons_added": 30,
+      "stages_passed": 6,
+      "returns_by_role": {
+        "analyst": 3,
+        "architect": 2,
+        "developer": 4,
+        "tester": 4,
+        "qa": 13,
+        "security": 1,
+        "writer": 0,
+        "release": 3
+      }
+    },
+    {
+      "job": "exposure-2",
+      "started": "2026-12-15T09:23:34Z",
+      "lessons_in_base_at_start": 48,
+      "reviews": 16,
+      "first_pass": 1,
+      "first_pass_rate": 0.062,
+      "verdicts": 54,
+      "returns": 27,
+      "repeats": 0,
+      "escalations": 3,
+      "stops": 0,
+      "lessons_added": 27,
+      "stages_passed": 3,
+      "returns_by_role": {
+        "analyst": 3,
+        "architect": 2,
+        "developer": 6,
+        "tester": 8,
+        "qa": 8
+      }
+    }
+  ],
+  "lessons_total": 75,
+  "lessons_by_role": {
+    "analyst": 12,
+    "architect": 9,
+    "developer": 12,
+    "tester": 15,
+    "qa": 23,
+    "security": 1,
+    "writer": 0,
+    "release": 3
+  }
+}

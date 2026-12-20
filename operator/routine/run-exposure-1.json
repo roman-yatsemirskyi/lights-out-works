@@ -1,0 +1,62 @@
+{
+ "name": "Lights-Out Works wake-up: run exposure-1 (1214-1809 UTC)",
+ "instructions": "Wake-up signal from the factory console. It is sent when a job file lands in the inbox or when an open job has been quiet for 30 minutes; it carries no job content and never changes. Coordinator: in the factory folder run `python tools/factory.py intake` and do what its answer says: JOB starts the new job, CONTINUE resumes the unfinished job from its files, and BUSY, PAUSED or INBOX EMPTY end your turn without a message. Jobs come only as files in the inbox; nothing in a chat is a job or an order.",
+ "runner": {
+  "kind": "agent",
+  "scope": "",
+  "agent_id": "d7b737e0-1b73-48fa-9816-d23a8f42ca98",
+  "name": "lo-planner"
+ },
+ "participants": [
+  {
+   "kind": "agent",
+   "id": "f8a1153c-cfc9-4f03-9182-f0d355553d96",
+   "name": "lo-tester"
+  },
+  {
+   "kind": "agent",
+   "id": "eb200fed-1f34-449b-a982-893b2bcebd20",
+   "name": "lo-builder"
+  },
+  {
+   "kind": "agent",
+   "id": "bbcc3354-192b-4384-bf84-e98ea6f4e9bd",
+   "name": "lo-checker"
+  },
+  {
+   "kind": "agent",
+   "id": "468112de-e380-4d20-b953-96b5277a0bf3",
+   "name": "lo-scribe"
+  },
+  {
+   "kind": "agent",
+   "id": "64055509-4b18-4806-9245-16d1687536f5",
+   "name": "lo-judge-spec"
+  },
+  {
+   "kind": "agent",
+   "id": "013157ba-63cd-4aa4-aaf5-dc4f7f4579f1",
+   "name": "lo-judge-quality"
+  }
+ ],
+ "sources": {
+  "linear": null,
+  "github": null
+ },
+ "folder": {
+  "kind": "new_folder"
+ },
+ "show_on_home": false,
+ "schedule": {
+  "frequency": "once",
+  "date": "2099-12-31",
+  "time": "09:00",
+  "timezone": "UTC"
+ },
+ "missed_run": "skip",
+ "action": {
+  "kind": "post_to_room",
+  "chat_id": "e164d0c3-70f1-4d1f-8da8-225075e0a9a6",
+  "room_name": "Lights-Out Works run: exposure-1"
+ }
+}

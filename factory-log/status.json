@@ -1,0 +1,784 @@
+{
+  "updated": "2026-12-16T12:06:45Z",
+  "paused": false,
+  "lessons_in_playbooks": 75,
+  "jobs": {
+    "exposure-1": {
+      "status": "stopped",
+      "stage": "R",
+      "working": {
+        "role": null,
+        "doing": "deliver",
+        "since": "2026-12-15T09:35:24Z"
+      },
+      "stages_passed": [
+        "0",
+        "1",
+        "2",
+        "3",
+        "4",
+        "5"
+      ],
+      "latest_verdicts": [
+        {
+          "stage": "0",
+          "judge": "spec",
+          "role": "analyst",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0066"
+        },
+        {
+          "stage": "0",
+          "judge": "quality",
+          "role": "analyst",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0064"
+        },
+        {
+          "stage": "0",
+          "judge": "spec",
+          "role": "architect",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0067"
+        },
+        {
+          "stage": "0",
+          "judge": "quality",
+          "role": "architect",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0065"
+        },
+        {
+          "stage": "1",
+          "judge": "spec",
+          "role": "developer",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0076"
+        },
+        {
+          "stage": "1",
+          "judge": "spec",
+          "role": "qa",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0074"
+        },
+        {
+          "stage": "1",
+          "judge": "spec",
+          "role": "tester",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0075"
+        },
+        {
+          "stage": "1",
+          "judge": "quality",
+          "role": "tester",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0077"
+        },
+        {
+          "stage": "1",
+          "judge": "quality",
+          "role": "developer",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0078"
+        },
+        {
+          "stage": "1",
+          "judge": "quality",
+          "role": "qa",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0079"
+        },
+        {
+          "stage": "2",
+          "judge": "spec",
+          "role": "tester",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0088"
+        },
+        {
+          "stage": "2",
+          "judge": "spec",
+          "role": "developer",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0087"
+        },
+        {
+          "stage": "2",
+          "judge": "spec",
+          "role": "qa",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0086"
+        },
+        {
+          "stage": "2",
+          "judge": "quality",
+          "role": "tester",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0089"
+        },
+        {
+          "stage": "2",
+          "judge": "quality",
+          "role": "developer",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0090"
+        },
+        {
+          "stage": "2",
+          "judge": "quality",
+          "role": "qa",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0091"
+        },
+        {
+          "stage": "3",
+          "judge": "spec",
+          "role": "developer",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0104"
+        },
+        {
+          "stage": "3",
+          "judge": "spec",
+          "role": "tester",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0105"
+        },
+        {
+          "stage": "3",
+          "judge": "spec",
+          "role": "qa",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0103"
+        },
+        {
+          "stage": "3",
+          "judge": "quality",
+          "role": "tester",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0106"
+        },
+        {
+          "stage": "3",
+          "judge": "quality",
+          "role": "developer",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0107"
+        },
+        {
+          "stage": "3",
+          "judge": "quality",
+          "role": "qa",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0102"
+        },
+        {
+          "stage": "4",
+          "judge": "quality",
+          "role": "tester",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0115"
+        },
+        {
+          "stage": "4",
+          "judge": "quality",
+          "role": "developer",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0114"
+        },
+        {
+          "stage": "4",
+          "judge": "spec",
+          "role": "qa",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0117"
+        },
+        {
+          "stage": "4",
+          "judge": "spec",
+          "role": "tester",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0118"
+        },
+        {
+          "stage": "4",
+          "judge": "quality",
+          "role": "qa",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0116"
+        },
+        {
+          "stage": "4",
+          "judge": "spec",
+          "role": "developer",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0119"
+        },
+        {
+          "stage": "5",
+          "judge": "quality",
+          "role": "tester",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0127"
+        },
+        {
+          "stage": "5",
+          "judge": "quality",
+          "role": "developer",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0128"
+        },
+        {
+          "stage": "5",
+          "judge": "quality",
+          "role": "qa",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0126"
+        },
+        {
+          "stage": "5",
+          "judge": "spec",
+          "role": "developer",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0131"
+        },
+        {
+          "stage": "5",
+          "judge": "spec",
+          "role": "tester",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0130"
+        },
+        {
+          "stage": "5",
+          "judge": "spec",
+          "role": "qa",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0129"
+        },
+        {
+          "stage": "R",
+          "judge": "spec",
+          "role": "qa",
+          "score": 2,
+          "verdict": "fail",
+          "id": "J0144"
+        },
+        {
+          "stage": "R",
+          "judge": "quality",
+          "role": "release",
+          "score": 2,
+          "verdict": "fail",
+          "id": "J0142"
+        },
+        {
+          "stage": "R",
+          "judge": "quality",
+          "role": "security",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0141"
+        },
+        {
+          "stage": "R",
+          "judge": "spec",
+          "role": "release",
+          "score": 2,
+          "verdict": "fail",
+          "id": "J0145"
+        },
+        {
+          "stage": "R",
+          "judge": "quality",
+          "role": "writer",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0140"
+        },
+        {
+          "stage": "R",
+          "judge": "spec",
+          "role": "writer",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0136"
+        },
+        {
+          "stage": "R",
+          "judge": "quality",
+          "role": "qa",
+          "score": 2,
+          "verdict": "fail",
+          "id": "J0143"
+        },
+        {
+          "stage": "R",
+          "judge": "spec",
+          "role": "security",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0139"
+        }
+      ],
+      "runs": 211,
+      "returns": 18,
+      "max_returns": 18,
+      "budget_left_min": -1617,
+      "lessons_added": 30,
+      "interventions": 0,
+      "alarm": true,
+      "alarms": [
+        "judges returned work 18 times (alarm at 6)",
+        "over the time budget by 1617 min",
+        "the job stopped on a hard limit"
+      ]
+    },
+    "exposure-2": {
+      "status": "stopped",
+      "stage": "3",
+      "working": {
+        "role": "qa",
+        "doing": "verify",
+        "since": "2026-12-15T22:05:02Z"
+      },
+      "stages_passed": [
+        "0",
+        "1",
+        "2"
+      ],
+      "latest_verdicts": [
+        {
+          "stage": "0",
+          "judge": "spec",
+          "role": "analyst",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0154"
+        },
+        {
+          "stage": "0",
+          "judge": "spec",
+          "role": "architect",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0155"
+        },
+        {
+          "stage": "0",
+          "judge": "quality",
+          "role": "analyst",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0156"
+        },
+        {
+          "stage": "0",
+          "judge": "quality",
+          "role": "architect",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0157"
+        },
+        {
+          "stage": "1",
+          "judge": "spec",
+          "role": "tester",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0176"
+        },
+        {
+          "stage": "1",
+          "judge": "spec",
+          "role": "developer",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0177"
+        },
+        {
+          "stage": "1",
+          "judge": "spec",
+          "role": "qa",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0178"
+        },
+        {
+          "stage": "1",
+          "judge": "quality",
+          "role": "tester",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0179"
+        },
+        {
+          "stage": "1",
+          "judge": "quality",
+          "role": "developer",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0180"
+        },
+        {
+          "stage": "1",
+          "judge": "quality",
+          "role": "qa",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0181"
+        },
+        {
+          "stage": "2",
+          "judge": "spec",
+          "role": "tester",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0194"
+        },
+        {
+          "stage": "2",
+          "judge": "spec",
+          "role": "developer",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0195"
+        },
+        {
+          "stage": "2",
+          "judge": "spec",
+          "role": "qa",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0196"
+        },
+        {
+          "stage": "2",
+          "judge": "quality",
+          "role": "developer",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0198"
+        },
+        {
+          "stage": "2",
+          "judge": "quality",
+          "role": "tester",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0197"
+        },
+        {
+          "stage": "2",
+          "judge": "quality",
+          "role": "qa",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0199"
+        }
+      ],
+      "runs": 253,
+      "returns": 16,
+      "max_returns": 18,
+      "budget_left_min": -703,
+      "lessons_added": 27,
+      "interventions": 0,
+      "alarm": true,
+      "alarms": [
+        "judges returned work 16 times (alarm at 6)",
+        "over the time budget by 703 min",
+        "the job stopped on a hard limit"
+      ]
+    },
+    "tabstat": {
+      "status": "stopped",
+      "stage": null,
+      "working": {
+        "role": null,
+        "doing": "intervention",
+        "since": "2026-12-14T15:46:50Z"
+      },
+      "stages_passed": [
+        "0",
+        "1",
+        "2",
+        "3",
+        "4"
+      ],
+      "latest_verdicts": [
+        {
+          "stage": "0",
+          "judge": "quality",
+          "role": "analyst",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0005"
+        },
+        {
+          "stage": "0",
+          "judge": "quality",
+          "role": "architect",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0006"
+        },
+        {
+          "stage": "0",
+          "judge": "spec",
+          "role": "analyst",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0007"
+        },
+        {
+          "stage": "0",
+          "judge": "spec",
+          "role": "architect",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0008"
+        },
+        {
+          "stage": "1",
+          "judge": "quality",
+          "role": "developer",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0014"
+        },
+        {
+          "stage": "1",
+          "judge": "quality",
+          "role": "tester",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0015"
+        },
+        {
+          "stage": "1",
+          "judge": "quality",
+          "role": "qa",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0016"
+        },
+        {
+          "stage": "1",
+          "judge": "spec",
+          "role": "qa",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0019"
+        },
+        {
+          "stage": "1",
+          "judge": "spec",
+          "role": "tester",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0018"
+        },
+        {
+          "stage": "1",
+          "judge": "spec",
+          "role": "developer",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0017"
+        },
+        {
+          "stage": "2",
+          "judge": "spec",
+          "role": "developer",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0029"
+        },
+        {
+          "stage": "2",
+          "judge": "spec",
+          "role": "tester",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0030"
+        },
+        {
+          "stage": "2",
+          "judge": "spec",
+          "role": "qa",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0031"
+        },
+        {
+          "stage": "2",
+          "judge": "quality",
+          "role": "tester",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0026"
+        },
+        {
+          "stage": "2",
+          "judge": "quality",
+          "role": "developer",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0027"
+        },
+        {
+          "stage": "2",
+          "judge": "quality",
+          "role": "qa",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0028"
+        },
+        {
+          "stage": "3",
+          "judge": "spec",
+          "role": "developer",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0040"
+        },
+        {
+          "stage": "3",
+          "judge": "spec",
+          "role": "tester",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0041"
+        },
+        {
+          "stage": "3",
+          "judge": "spec",
+          "role": "qa",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0042"
+        },
+        {
+          "stage": "3",
+          "judge": "quality",
+          "role": "developer",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0037"
+        },
+        {
+          "stage": "3",
+          "judge": "quality",
+          "role": "qa",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0039"
+        },
+        {
+          "stage": "3",
+          "judge": "quality",
+          "role": "tester",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0038"
+        },
+        {
+          "stage": "4",
+          "judge": "quality",
+          "role": "developer",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0043"
+        },
+        {
+          "stage": "4",
+          "judge": "quality",
+          "role": "tester",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0044"
+        },
+        {
+          "stage": "4",
+          "judge": "quality",
+          "role": "qa",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0045"
+        },
+        {
+          "stage": "4",
+          "judge": "spec",
+          "role": "developer",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0046"
+        },
+        {
+          "stage": "4",
+          "judge": "spec",
+          "role": "tester",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0047"
+        },
+        {
+          "stage": "4",
+          "judge": "spec",
+          "role": "qa",
+          "score": 5,
+          "verdict": "pass",
+          "id": "J0048"
+        }
+      ],
+      "runs": 121,
+      "returns": 10,
+      "max_returns": 18,
+      "budget_left_min": -2577,
+      "lessons_added": 11,
+      "interventions": 1,
+      "alarm": true,
+      "alarms": [
+        "judges returned work 10 times (alarm at 6)",
+        "over the time budget by 2577 min",
+        "the job stopped on a hard limit"
+      ]
+    }
+  }
+}

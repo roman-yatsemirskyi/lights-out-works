@@ -53,4 +53,4 @@ Step zero of this project, before any design: how the known coding-agent systems
 - Microsoft .NET Blog, "Ten Months with Copilot Coding Agent in dotnet/runtime": https://devblogs.microsoft.com/dotnet/ten-months-with-cca-in-dotnet-runtime/
 - CrewAI community threads on loops: https://community.crewai.com/t/my-crew-makes-an-infinite-loop-and-a-few-errors/5763
 - Leaderboards: SWE-bench Verified (https://epoch.ai/benchmarks/swe-bench-verified), Terminal-Bench 2.1 (https://snorkel.ai/leaderboard/terminal-bench-2-1/). Takeaway: top results come from strong models in simple bash-centred harnesses, so we add verification, memory and stops around Claude Code instead of a heavy framework.
-- Previous Dark Factory results: participant post on LinkedIn (https://tr.linkedin.com/in/kosesena235); the project pages on lablab.ai now return 410.
+- Previous Dark Factory results: a participant's public post; the project pages on lablab.ai now return 410.

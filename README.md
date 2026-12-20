@@ -1,25 +1,30 @@
 # Lights-Out Works
 
-**A self-improving expert factory for the Starfield Labs Dark Factory Hackathon (14-21 Dec 2026).**
-Seven Claude Code seats in one Band Desktop room turn any written job into a tested, documented project with a report, with no person steering the run. The operator never chats with the agents: tasks go in and artifacts come out through folders (`inbox/`, `outbox/`); the only thing that ever enters the room from outside is a fixed wake-up signal every 30 min, with no task content. Five seats are experts that do the work; two judges only control and teach. Every returned piece of work becomes a permanent lesson in the playbook of the role at fault.
+**Team:** Lights-Out Works RY (Roman Yatsemirskyi). **Event:** Starfield x BAND: Dark Factory hackathon, 14–21 Dec 2026. **Track:** Exposure.
 
-- How it works: [FACTORY.md](FACTORY.md) and the seat protocol [PROTOCOL.md](PROTOCOL.md)
-- Seat mandates: [mandates/](mandates/) · role playbooks with lessons: [playbook/](playbook/)
-- Why this design (what we learned from Devin, OpenHands, SWE-agent, MetaGPT, ChatDev, CrewAI, Copilot agent and the last Dark Factory): [docs/BENCHMARK.md](docs/BENCHMARK.md)
-- Live numbers: [SCORECARD.md](SCORECARD.md) · status: [STATUS.md](STATUS.md)
+Seven Claude Code seats in one Band Desktop room turn a written job into a tested, documented project with a report. The operator does not chat with the seats: jobs go in as files (`inbox/`) and results come out as files (`outbox/`). The only messages that enter the room from outside are a fixed wake-up signal with no job content, sent by a timer when a job lands or a job has been quiet for 30 minutes. Five seats are experts that do the work; two judges only check and teach. Every returned piece of work becomes a lesson in the playbook of the role at fault.
 
-## Check the factory itself in 60 seconds
+## How to read this repository
+
+1. [FACTORY.md](FACTORY.md): the seats, how to stand them up, the loop, how it catches a bad result, the submitted run, every input from outside the seats, what failed, cost and time, and the defects we found after the run.
+2. [room.json](room.json): the Band room of the submitted run, unchanged.
+3. [stage-1/](stage-1/) and [stage-2/](stage-2/): the Exposure service the room built for event stages 1 and 2. `stage-2/` also holds plan-stage-3 work the factory's judges never ruled on (FACTORY.md, section 5).
+4. [mandates/](mandates/), [PROTOCOL.md](PROTOCOL.md), [playbook/](playbook/): what each seat is told, how work moves, and the lessons the judges wrote.
+5. [tools/](tools/), [.factory/guard/](.factory/guard/), [operator/](operator/): the factory tool, the seats' sandbox, and the operator console.
+6. [factory-log/](factory-log/), [SCORECARD.md](SCORECARD.md), [usage.json](usage.json): the raw judgment, event and lesson logs, numbers per job, and token use.
+7. [docs/BENCHMARK.md](docs/BENCHMARK.md): why this design.
+
+## Check it yourself
 
 ```bash
-python -m pytest -q tests                       # the factory's own tests
 python tools/check_mandate.py mandates/*.md     # mandates stay generic: 0 findings
-python tools/factory.py scorecard               # rebuild the scorecard from the judgment log
+python tools/factory.py scorecard               # rebuild SCORECARD.md from factory-log/
 ```
 
-Python 3.10+ and the standard library; pytest only for the test runner.
+`tools/factory.py` needs Python 3.12 or later and only the standard library.
 
 ## Reused and third-party
 
-Band Desktop (BAND) for the room; Claude Code as the runtime of every seat. The mandate format follows the Starfield "Write a mandate" tutorial. Everything in this repository was written for this hackathon.
+Band Desktop for the room; Claude Code as the runtime of every seat; the event's harness in the check bay. The mandate format follows the Starfield "Write a mandate" tutorial. Everything else in this repository was written for this event.
 
-License: MIT.
+License: MIT, see [LICENSE](LICENSE).
